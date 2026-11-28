@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"eve-tran/internal/glossary"
 	"eve-tran/internal/sde"
 	"eve-tran/internal/sdetest"
 )
@@ -41,6 +44,60 @@ func TestAdditionalSDETablesAreRetrievable(t *testing.T) {
 		}
 		if err != nil || !found {
 			t.Fatalf("new localized entry not retrievable: %s %v", name, err)
+		}
+	}
+}
+
+func TestChineseEntityRetrievalRecoversBaseGroupAndOfficialAlias(t *testing.T) {
+	store := testStore(t)
+	fixture := sdetest.New("types", "groups", "mapRegions")
+	defer fixture.Close()
+	fixture.Change(func(state *sdetest.State) {
+		state.Tables["types"] = []map[string]any{
+			{"typeID": 34562, "name": map[string]string{"en": "Typhoon", "zh": "台风级"}, "published": true},
+			{"typeID": 1, "name": map[string]string{"en": "Typhoon Halcyon Dawn SKIN", "zh": "台风级寂静黎明涂装"}, "published": true},
+			{"typeID": 2, "name": map[string]string{"en": "Soil", "ja": "土", "zh": "土壤"}, "published": true},
+		}
+		state.Tables["groups"] = []map[string]any{{"groupID": 1, "name": map[string]string{"en": "Marauder", "zh": "掠夺舰"}, "published": true}}
+		state.Tables["mapRegions"] = []map[string]any{{"regionID": 1, "name": map[string]string{"en": "Pochven", "zh": "波赫文"}}}
+	})
+	state, err := store.SyncSDE(context.Background(), fixtureClient(t, fixture, "types", "groups", "mapRegions"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "words.csv")
+	if err := os.WriteFile(path, []byte("id,en,zh\npochven,Pochven,故土\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	terms, err := glossary.Load(map[string]string{"shared": path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Import(context.Background(), terms, nil); err != nil {
+		t.Fatal(err)
+	}
+	docs, err := store.Grounded(context.Background(), terms.Revision, "shared", state.Generation, "开着台风进故土 762掠夺不及吾", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]bool{}
+	for _, doc := range docs {
+		if doc.Names["en"] == "Typhoon" {
+			found["typhoon"] = true
+		}
+		if doc.Source == "sde" && doc.Names["en"] == "Marauder" {
+			found["marauder"] = true
+		}
+		if doc.Source == "sde" && doc.Names["en"] == "Pochven" && doc.Names["zh"] == "波赫文" {
+			found["official_pochven"] = true
+		}
+		if doc.Names["en"] == "Soil" {
+			t.Fatal("one-character Japanese alias polluted Chinese retrieval")
+		}
+	}
+	for _, target := range []string{"typhoon", "marauder", "official_pochven"} {
+		if !found[target] {
+			t.Fatalf("missing %s from %#v", target, docs)
 		}
 	}
 }

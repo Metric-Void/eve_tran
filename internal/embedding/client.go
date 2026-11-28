@@ -92,19 +92,38 @@ func (c *Client) DocumentText(term glossary.Term) string {
 	if term.Slang != "" {
 		parts = append(parts, "Slang: "+term.Slang)
 	}
+	// Long lore/item descriptions drown short multilingual entity names. Retain
+	// structural context and a bounded description prefix for paraphrase recall.
+	contextRunes := []rune(term.Context)
+	const maxContextRunes = 240
+	if c.cfg.Preprocessing == "translation-v2-compact" && len(contextRunes) > maxContextRunes {
+		term.Context = string(contextRunes[:maxContextRunes])
+	}
 	parts = append(parts, "Context: "+term.Context)
 	return c.text(c.cfg.DocumentPrefix, strings.Join(parts, "\n"))
 }
 
 func (c *Client) Query(ctx context.Context, query string) ([]float32, error) {
-	if strings.TrimSpace(query) == "" {
-		return nil, errors.New("embedding query must not be empty")
-	}
-	vectors, err := c.Vectors(ctx, []string{c.text(c.cfg.QueryPrefix, query)})
+	vectors, err := c.Queries(ctx, []string{query})
 	if err != nil {
 		return nil, err
 	}
 	return vectors[0], nil
+}
+
+// Queries embeds the original text and dictionary-derived anchors in one request.
+func (c *Client) Queries(ctx context.Context, queries []string) ([][]float32, error) {
+	if len(queries) == 0 || len(queries) > 8 || len(queries) > c.cfg.BatchSize {
+		return nil, errors.New("embedding query batch exceeds configured budget")
+	}
+	texts := make([]string, len(queries))
+	for i, query := range queries {
+		if strings.TrimSpace(query) == "" {
+			return nil, errors.New("embedding query must not be empty")
+		}
+		texts[i] = c.text(c.cfg.QueryPrefix, query)
+	}
+	return c.Vectors(ctx, texts)
 }
 
 func (c *Client) Vectors(ctx context.Context, texts []string) ([][]float32, error) {

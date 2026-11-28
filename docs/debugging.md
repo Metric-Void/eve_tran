@@ -111,6 +111,7 @@ budgets, and error handling. It is not a separate mock translation implementatio
 The result shows the real API status/body, then an expandable timeline:
 
 * Pinned glossary/SDE/index generations and retrieval mode.
+* Original/dictionary-derived query anchors, surface/family matches, and relaxed-family drops.
 * Authorized retrieved entries, lexical/fusion ranks, semantic cosine similarity,
   and optional reranking scores where available.
 * Query-embedding inputs, dimensions, timing and reported numeric usage.
@@ -141,6 +142,24 @@ and JSON-escaped strings. Responses use `no-store`, CSP, escaped HTML and
 `no-referrer`. The normal API never returns trace data, even if a caller sends
 an invented debug header. Content remains visible in your browser until you
 close/navigate away; treat the page/export as sensitive source text.
+
+## Sampling controls
+
+`llm.temperature`, `llm.top_p`, and `llm.top_k` are optional YAML settings.
+Omit them or set them to `null` to preserve provider defaults; explicit zero is
+sent as zero. Temperature accepts 0–2 (Anthropic: 0–1), top_p accepts 0–1,
+and top_k accepts nonnegative integers. Actual model support varies: the hosted
+OpenAI API does not support top_k, while some OpenAI-compatible endpoints do.
+Unsupported settings are not silently removed. Keep each sampling field either
+in its first-class setting or legacy `extra_body`, not both. Reload with SIGHUP
+after changes; active values appear in the debug status.
+
+```yaml
+llm:
+  temperature: 0.2
+  top_p: 0.9
+  top_k: 40  # Only for models/endpoints that support it.
+```
 
 ## Reasoning / thinking configuration
 

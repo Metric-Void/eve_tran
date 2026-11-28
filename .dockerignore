@@ -4,7 +4,10 @@
 config.yaml
 glossaries/
 secrets/
+.cache/
 coverage.out
 eve-tran
 **/*_key
 **/*.pem
+**/__pycache__/
+*.pyc

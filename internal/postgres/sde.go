@@ -257,10 +257,15 @@ func (s *Store) SearchSDE(ctx context.Context, generation, query string, limit i
 	rows, err := s.pool.Query(ctx, `SELECT e.document FROM sde_dataset_tables d
 		JOIN sde_documents e USING(table_key)
 		WHERE d.generation=$1 AND e.tokens && $2::text[]
-		ORDER BY EXISTS(SELECT 1 FROM jsonb_each_text(e.document->'names') n
-			WHERE strpos(lower($3::text),lower(n.value))>0) DESC,
-			cardinality(ARRAY(SELECT unnest(e.tokens) INTERSECT SELECT unnest($2::text[]))) DESC,
-			e.document_key LIMIT $4`,
+			AND (NOT EXISTS(SELECT 1 FROM unnest($2::text[]) q WHERE char_length(q)>=2)
+				OR EXISTS(SELECT 1 FROM unnest(e.tokens) t WHERE t=ANY($2) AND char_length(t)>=2))
+		ORDER BY (SELECT COALESCE(max(CASE
+			WHEN char_length(n.value)>=2 AND strpos(lower($3::text),lower(n.value))>0 THEN 1000000+char_length(n.value)
+			WHEN strpos(n.value,'级')>2 AND strpos(lower($3::text),lower(left(n.value,strpos(n.value,'级')-1)))>0 THEN strpos(n.value,'级')-1
+			WHEN strpos(n.value,'舰')>2 AND strpos(lower($3::text),lower(left(n.value,strpos(n.value,'舰')-1)))>0 THEN strpos(n.value,'舰')-1
+			ELSE 0 END),0) FROM jsonb_each_text(e.document->'names') n) DESC,
+			cardinality(ARRAY(SELECT token FROM (SELECT unnest(e.tokens) INTERSECT SELECT unnest($2::text[])) matched(token) WHERE char_length(token)>=2)) DESC,
+			char_length((e.document->'names')::text),e.document_key LIMIT $4`,
 		generation, retrieval.Tokens(query), query, min(limit, 128))
 	if err != nil {
 		return nil, err
@@ -290,7 +295,20 @@ func (s *Store) Grounded(ctx context.Context, glossaryGeneration, scope, sdeGene
 	if err != nil {
 		return nil, err
 	}
-	return mergeGrounding(custom, official, query, limit), nil
+	lists := [][]glossary.Term{custom, official}
+	mentions := append(append([]glossary.Term{}, custom...), official...)
+	for _, anchor := range retrieval.AnchorQueries(query, mentions, 3)[1:] {
+		expandedCustom, err := s.Search(ctx, glossaryGeneration, scope, anchor, limit, nil)
+		if err != nil {
+			return nil, err
+		}
+		expandedOfficial, err := s.SearchSDE(ctx, sdeGeneration, anchor, limit)
+		if err != nil {
+			return nil, err
+		}
+		lists = append(lists, expandedCustom, expandedOfficial)
+	}
+	return retrieval.FuseContext(ctx, query, limit, lists...), nil
 }
 
 // Do not merge senses just because a name overlaps: Raven-the-bird and Raven-the-

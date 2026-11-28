@@ -1,0 +1,79 @@
+# Dictionary-first retrieval: execution plan
+
+## Goal and boundaries
+
+Find all relevant terminology mentions in chats and short paragraphs, attach
+authorized multilingual dictionary candidates, and leave contextual sense
+selection to the translator. Names/aliases are lookup keys; descriptions are
+disambiguating payload, not competing keys. Production remains Go/PostgreSQL.
+
+Preserve unrelated workspace changes, including sampling controls. Use local
+checkpoint commits; do not push. Do not clear databases or vector caches.
+Prototype results must distinguish algorithmic recovery from aliases supplied
+explicitly for an experiment. No EVE-specific suffix or ship-name rules.
+
+## Milestones
+
+- [x] P0: record this plan and checkpoint the existing workspace.
+- [ ] P1: run reproducible Python/uv comparisons on the actual SDE/glossary.
+  Compare exact span matching, prefix/subsequence completion, edit distance,
+  sentence vectors and known-mention vectors. Include all three examples,
+  a long paragraph containing at least 72 terms, typos, exact cosmetics,
+  mixed-language terms, and ordinary-language homonyms.
+- [ ] P2: introduce structured name/alias rows and a reusable, immutable
+  dictionary index. Preserve language, scope, source table and entry identity.
+  Backfill existing generations without re-downloading SDE or re-embedding.
+- [ ] P3: implement exact whole-input scanning, bounded fuzzy span search,
+  per-mention candidate groups, and coverage-first context budgets. Put
+  thresholds/work limits in YAML. Record match evidence and truncation.
+- [ ] P4: integrate dictionary retrieval into the actual translator and lookup
+  tools. Make embeddings optional rather than a prerequisite for dictionary
+  readiness. Avoid global rerank means across unrelated mentions; optional
+  reranking applies to ambiguous mention groups only.
+- [ ] P5: run regression/security/SQL/race tests, real-corpus retrieval checks
+  and bounded translation smoke tests where useful. Update configuration/docs
+  and checkpoint the working result.
+
+## Proposed algorithm
+
+1. Build a reverse index over separate normalized localized names and explicit
+   aliases. Use Unicode normalization, retain language and provenance, and never
+   collapse distinct entries merely because their names overlap.
+2. Scan the whole source with an exact trie/multi-pattern matcher. Record spans,
+   prefer longer overlapping matches, preserve multiple senses for each span.
+   Latin boundaries prevent `Ravenous` matching `Raven`; CJK does not require
+   whitespace segmentation.
+3. Search unresolved bounded spans using a name-only character inverted index.
+   Rank exact, prefix/subsequence, and bounded edit-distance evidence. Penalize
+   gratuitously long completions generically, not with a SKIN exclusion list.
+   Explicit aliases resolve genuinely non-orthographic slang.
+4. Expand a matched glossary name to equivalent official name rows only as
+   additional candidates, not as a destructive entity merge. Keep provenance.
+5. Assemble context round-robin across mentions before adding extra senses.
+   Apply configurable entry/character/work budgets with visible diagnostics.
+6. Translation receives source spans, candidate translations and short context.
+   Tools reuse this lookup. Optional semantic search remains a separate
+   explicitly configured fallback, evaluated against the dictionary baseline.
+
+## Acceptance criteria
+
+- Base ship/group candidates recovered without cosmetic candidates excluding
+  them; explicitly named cosmetics remain retrievable.
+- Every known mention in a long input is considered; no hidden first-three
+  query cap or global first-20 truncation. Exhausted budgets are reported.
+- Missing aliases are reported honestly. An alias ablation is not counted as
+  inference from SDE.
+- Context-only word overlap cannot be mistaken for a dictionary-name match.
+- Private names, aliases and context never enter another caller's results.
+- YAML reloads atomically replace compatible dictionary snapshots and reflect
+  updates/deletions. Failed builds retain last-good snapshots.
+- Deterministic tests and Compose race tests pass; experiments and limitations
+  are documented. Do not claim broad translation quality from three examples.
+
+## Progress log
+
+### P0
+
+Recorded the agreed dictionary-first design. Existing embedding/heuristic
+experiments and pre-existing sampling changes are preserved in the baseline
+checkpoint. Python bytecode/cache files are excluded.

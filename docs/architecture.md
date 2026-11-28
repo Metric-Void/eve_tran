@@ -106,16 +106,32 @@ names need not all have embeddings. Use language-aware segmentation for CJK retr
 
 The Eino translation loop uses a domain-specific PostgreSQL search service, with
 a bounded Eino `Embedder` for independent OpenAI-compatible embedding endpoints.
-Fuse lexical and semantic candidates with reciprocal-rank fusion and an exact
-surface-match boost; deduplicate document identities, not overlapping names.
-Tenant filters must apply inside every retrieval and lookup operation. Embedding
+Candidate generation combines multi-character lexical overlap, exact surface
+matches, and semantic vectors. CJK class names support relaxed player shorthand:
+`台风` can match `台风级`, and `掠夺` can match `掠夺舰`. Prefer the shortest base
+entity on relaxed ties and retain at most four members of each relaxed family,
+so cosmetic variants cannot exhaust the candidate budget. Exact longer names
+(such as a named SKIN) outrank their base and are not family-capped. Incidental
+one-character CJK aliases do not boost matches inside longer prose.
+
+Dictionary-backed mentions supply up to three English aliases for additional
+lexical and dense queries. This recovers cross-lingual entities without an LLM
+query-rewriting call: a glossary `故土/Pochven` match can retrieve official
+`波赫文/Pochven`. The original query and aliases are embedded together, then
+fused with lexical evidence; alias expansion is also available without embeddings.
+Deduplicate document identities, not overlapping names or senses. Tenant filters
+apply inside every retrieval and lookup operation. Embedding
 model/dimensions/preprocessing form an immutable generation; changing them
 requires reindexing.
 
 An embedding profile fingerprints endpoint, model, dimensions, preprocessing,
 input cap, dimension-request mode, and document/query prefixes. Deterministic
-document text contains sorted language/name pairs, slang, and sense context—not
-game or glossary IDs. Source-document fingerprints plus the profile prevent
+document text contains sorted language/name pairs, slang, and at most 240 runes
+of structural/sense context—not game or glossary IDs. This
+`translation-v2-compact` representation prevents long lore/item descriptions
+from drowning short entity names while retaining paraphrase evidence. The legacy
+`translation-v1` setting retains unbounded context and its separate cache space.
+Source-document fingerprints plus the profile prevent
 incompatible cache reuse. Glossary cache reuse is scope-local; official SDE
 vectors use a separate public scope. Each provider batch contains only one scope.
 Vectors are unit-normalized before storage/query to keep float32 cosine arithmetic

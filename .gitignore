@@ -4,4 +4,7 @@
 .env
 *.env
 /secrets/
+/.cache/
+__pycache__/
+*.pyc
 .DS_Store

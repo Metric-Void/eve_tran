@@ -70,6 +70,15 @@ func NewWithTransport(ctx context.Context, cfg config.LLM, transport http.RoundT
 		plan.ForcedToolChoice = false // Anthropic thinking disallows forced named tools.
 	}
 	extraFields := reasoningFields(cfg)
+	if cfg.Temperature != nil {
+		extraFields["temperature"] = *cfg.Temperature
+	}
+	if cfg.TopP != nil {
+		extraFields["top_p"] = *cfg.TopP
+	}
+	if cfg.TopK != nil {
+		extraFields["top_k"] = *cfg.TopK
+	}
 	client := &http.Client{
 		Timeout: cfg.Timeout,
 		// Never forward provider secrets or custom headers to a redirect target.

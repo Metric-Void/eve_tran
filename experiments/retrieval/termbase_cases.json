@@ -1,0 +1,58 @@
+{
+  "reference_cases": [
+    {
+      "id": "pochven_typhoon",
+      "text": "开着台风进故土 762掠夺不及吾",
+      "expected": [
+        {"mention": "台风", "en": "Typhoon", "tables": ["types"]},
+        {"mention": "故土", "en": "Pochven", "tables": ["mapRegions"]},
+        {"mention": "掠夺", "en": "Marauder", "tables": ["groups", "shipTreeGroups"]}
+      ]
+    },
+    {
+      "id": "ship_order",
+      "text": "我要订一条救赎、10条拯救、100条狂怒，10条预言和10条先知。",
+      "expected": [
+        {"mention": "救赎", "en": "Absolution", "tables": ["types"]},
+        {"mention": "拯救", "en": "Salvation", "tables": ["types"]},
+        {"mention": "狂怒", "en": "Vexor", "tables": ["types"]},
+        {"mention": "预言", "en": "Oracle", "tables": ["types"]},
+        {"mention": "先知", "en": "Prophecy", "tables": ["types"]}
+      ]
+    },
+    {
+      "id": "small_ship_fleet",
+      "text": "接下来我们会组建故故复仇/美洲虎/轻拦/海毛鲁斯小船队，这属于战略项目，会有高额悬赏，大家积极参与",
+      "expected": [
+        {"mention": "故故", "en": "Pochven", "tables": ["mapRegions"]},
+        {"mention": "复仇", "en": "Vengeance", "tables": ["types"]},
+        {"mention": "美洲虎", "en": "Jaguar", "tables": ["types"]},
+        {"mention": "轻拦", "en": "Interdictor", "tables": ["groups", "shipTreeGroups"]},
+        {"mention": "海毛鲁斯", "en": "Maulus Navy Issue", "tables": ["types"]}
+      ]
+    }
+  ],
+  "alias_ablation_only": [
+    {"alias": "故故", "en": "Pochven", "tables": ["mapRegions"]},
+    {"alias": "轻拦", "en": "Interdictor", "tables": ["groups"]},
+    {"alias": "海毛鲁斯", "en": "Maulus Navy Issue", "tables": ["types"]}
+  ],
+  "lookup_cases": [
+    {"mention": "台风", "en": "Typhoon", "tables": ["types"]},
+    {"mention": "掠夺", "en": "Marauder", "tables": ["groups", "shipTreeGroups"]},
+    {"mention": "狂怒", "en": "Vexor", "tables": ["types"]},
+    {"mention": "海毛鲁斯", "en": "Maulus Navy Issue", "tables": ["types"]},
+    {"mention": "轻拦", "en": "Interdictor", "tables": ["groups", "shipTreeGroups"]},
+    {"mention": "Typhooon", "en": "Typhoon", "tables": ["types"]},
+    {"mention": "Typhon", "en": "Typhoon", "tables": ["types"]},
+    {"mention": "毛鲁斯海军", "en": "Maulus Navy Issue", "tables": ["types"]},
+    {"mention": "台风级寂静黎明涂装", "en": "Typhoon Halcyon Dawn SKIN", "tables": ["types"]}
+  ],
+  "negative_prose": [
+    "今天的台风很大，大家注意安全。",
+    "他的预言没有实现，先知也会犯错。",
+    "Ravenous birds are not Raven ships.",
+    "我回到故土，闻到了土壤的气息。",
+    "The jaguar is an animal, and a raven is a bird."
+  ]
+}

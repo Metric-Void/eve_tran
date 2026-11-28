@@ -196,37 +196,89 @@ func (s *Snapshot) ForScope(scope string) []Term {
 	return out
 }
 
-// Search generates candidates, never automatic substitutions. Prefer longer matches.
+type SurfaceMatch struct {
+	Score       int
+	NameLength  int
+	RelaxedBase string
+}
+
+// MatchSurface finds terminology mentions without treating arbitrary CJK
+// unigrams as entities. EVE's class suffixes 级/舰 may be omitted in player
+// shorthand; exact longer names always outrank these relaxed base mentions.
+func MatchSurface(query string, term Term) SurfaceMatch {
+	query = normalize(query)
+	match := SurfaceMatch{NameLength: 1000000}
+	for _, name := range term.Names {
+		match.NameLength = min(match.NameLength, utf8.RuneCountInString(name))
+	}
+	for _, name := range term.Names {
+		candidate := normalize(name)
+		match = betterSurface(match, surfaceCandidate(query, candidate, true))
+	}
+	if candidate := surfaceCandidate(query, normalize(term.Slang), false); candidate.Score > match.Score {
+		candidate.NameLength = match.NameLength
+		match = candidate
+	}
+	return match
+}
+
+func surfaceCandidate(query, name string, allowRelaxed bool) SurfaceMatch {
+	if name == "" {
+		return SurfaceMatch{}
+	}
+	length := utf8.RuneCountInString(name)
+	if containsName(query, name) {
+		// A single CJK character is not a useful anchor in a longer sentence.
+		if length > 1 || normalize(strings.TrimSpace(query)) == name || !unicode.In([]rune(name)[0], unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul) {
+			return SurfaceMatch{Score: 1000000 + length}
+		}
+	}
+	if allowRelaxed && length >= 3 {
+		for _, suffix := range []string{"级", "舰"} {
+			if boundary := strings.Index(name, suffix); boundary > 0 {
+				base := name[:boundary]
+				if utf8.RuneCountInString(base) >= 2 && containsName(query, base) {
+					return SurfaceMatch{Score: utf8.RuneCountInString(base), RelaxedBase: base}
+				}
+			}
+		}
+	}
+	return SurfaceMatch{}
+}
+
+func betterSurface(current, candidate SurfaceMatch) SurfaceMatch {
+	if candidate.Score > current.Score ||
+		(candidate.Score == current.Score && candidate.Score > 0 && utf8.RuneCountInString(candidate.RelaxedBase) > utf8.RuneCountInString(current.RelaxedBase)) {
+		candidate.NameLength = current.NameLength
+		return candidate
+	}
+	return current
+}
+
+// Search generates candidates, never automatic substitutions. Prefer exact and
+// longer matches, then the shortest base entity for equivalent relaxed mentions.
 func Search(terms []Term, query string, limit int) []Term {
 	if limit <= 0 {
 		return []Term{}
 	}
-	query = normalize(query)
 	type hit struct {
 		term  Term
-		score int
+		match SurfaceMatch
 	}
 	var hits []hit
 	for _, term := range terms {
-		score := 0
-		for _, name := range term.Names {
-			name = normalize(name)
-			if containsName(query, name) && utf8.RuneCountInString(name) > score {
-				score = utf8.RuneCountInString(name)
-			}
-		}
-		if slang := normalize(term.Slang); containsName(query, slang) && utf8.RuneCountInString(slang) > score {
-			score = utf8.RuneCountInString(slang)
-		}
-		if score > 0 {
-			hits = append(hits, hit{term, score})
+		if match := MatchSurface(query, term); match.Score > 0 {
+			hits = append(hits, hit{term, match})
 		}
 	}
 	sort.Slice(hits, func(i, j int) bool {
-		if hits[i].score == hits[j].score {
-			return hits[i].term.ID < hits[j].term.ID
+		if hits[i].match.Score != hits[j].match.Score {
+			return hits[i].match.Score > hits[j].match.Score
 		}
-		return hits[i].score > hits[j].score
+		if hits[i].match.NameLength != hits[j].match.NameLength {
+			return hits[i].match.NameLength < hits[j].match.NameLength
+		}
+		return hits[i].term.ID < hits[j].term.ID
 	})
 	out := make([]Term, 0, min(limit, len(hits)))
 	for i := 0; i < len(hits) && i < limit; i++ {

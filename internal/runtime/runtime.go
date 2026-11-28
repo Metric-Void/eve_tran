@@ -59,11 +59,17 @@ func (s *Snapshot) Searcher(scope string) retrieval.Searcher {
 			if !s.index.Complete {
 				return nil, errors.New("embedding index is awaiting initial indexing")
 			}
-			vector, err := s.embedder.Query(ctx, query)
+			lexical, err := s.database.Grounded(ctx, s.Glossary.Revision, scope, s.sdeState.Generation, query, limit)
 			if err != nil {
 				return nil, err
 			}
-			return s.database.HybridSearch(ctx, s.index.ID, scope, query, vector, limit)
+			queries := retrieval.AnchorQueries(query, lexical, 3)
+			vectors, err := s.embedder.Queries(ctx, queries)
+			if err != nil {
+				return nil, err
+			}
+			debugtrace.Add(ctx, "retrieval.query_anchors", map[string]any{"queries": queries})
+			return s.database.HybridSearchMulti(ctx, s.index.ID, scope, query, vectors, limit)
 		})
 	} else if s.database != nil && s.sdeState.Generation != "" {
 		base = retrieval.SearchFunc(func(ctx context.Context, query string, limit int) ([]glossary.Term, error) {

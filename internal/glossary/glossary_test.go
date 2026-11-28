@@ -83,6 +83,28 @@ func TestSearchBoundariesAndCJK(t *testing.T) {
 	}
 }
 
+func TestSurfaceMatchBaseShipsAndNoisyCJKAliases(t *testing.T) {
+	terms := []Term{
+		{ID: "skin", Names: map[string]string{"en": "Typhoon Halcyon Dawn SKIN", "zh": "台风级寂静黎明涂装"}},
+		{ID: "typhoon", Names: map[string]string{"en": "Typhoon", "zh": "台风级"}},
+		{ID: "marauder", Names: map[string]string{"en": "Marauder", "zh": "掠夺舰"}},
+		{ID: "soil", Names: map[string]string{"en": "Soil", "ja": "土", "zh": "土壤"}},
+		{ID: "single", Names: map[string]string{"zh": "土"}},
+	}
+	hits := Search(terms, "开着台风进故土 762掠夺不及吾", 10)
+	if len(hits) != 3 || (hits[0].ID != "typhoon" && hits[1].ID != "typhoon") ||
+		(hits[0].ID != "marauder" && hits[1].ID != "marauder") || hits[2].ID != "skin" {
+		t.Fatalf("base entity matching/noise suppression: %#v", hits)
+	}
+	hits = Search(terms, "台风级寂静黎明涂装", 2)
+	if len(hits) != 2 || hits[0].ID != "skin" {
+		t.Fatal("an exact cosmetic variant must outrank its base ship")
+	}
+	if hits := Search(terms, "土", 10); len(hits) != 2 {
+		t.Fatal("an explicit one-character query should retain exact one-character names")
+	}
+}
+
 func TestLoadRevisionAndDeletion(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "terms.csv")
 	if err := os.WriteFile(path, []byte("id,en\none,Raven\n"), 0600); err != nil {

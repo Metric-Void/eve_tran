@@ -53,6 +53,9 @@ type LLM struct {
 	AuthMode             string            `yaml:"auth_mode"`
 	Timeout              time.Duration     `yaml:"timeout"`
 	MaxOutputTokens      int               `yaml:"max_output_tokens"`
+	Temperature          *float64          `yaml:"temperature,omitempty" json:"temperature,omitempty"`
+	TopP                 *float64          `yaml:"top_p,omitempty" json:"top_p,omitempty"`
+	TopK                 *int              `yaml:"top_k,omitempty" json:"top_k,omitempty"`
 	MaxToolRounds        int               `yaml:"max_tool_rounds"`
 	MaxToolCalls         int               `yaml:"max_tool_calls"`
 	OutputStrategy       string            `yaml:"output_strategy"`
@@ -175,7 +178,7 @@ func (c Embedding) Validate() error {
 		c.PollInterval < time.Second || c.PollInterval > time.Hour || c.MaxBatches < 1 || c.MaxBatches > 1000 {
 		return errors.New("invalid embedding dimensions, input, batch, or time budgets")
 	}
-	if c.Preprocessing != "translation-v1" || len(c.DocumentPrefix) > 256 || len(c.QueryPrefix) > 256 ||
+	if (c.Preprocessing != "translation-v1" && c.Preprocessing != "translation-v2-compact") || len(c.DocumentPrefix) > 256 || len(c.QueryPrefix) > 256 ||
 		strings.ContainsRune(c.DocumentPrefix+c.QueryPrefix, 0) {
 		return errors.New("unsupported embedding preprocessing or prefixes")
 	}
@@ -223,7 +226,7 @@ func Defaults() Config {
 		Debug:      Debug{Address: "127.0.0.1:8081"},
 		Embedding: Embedding{
 			Dimensions: 1536, Timeout: 10 * time.Second, BatchSize: 32, MaxInputRunes: 4096,
-			Preprocessing: "translation-v1", IndexTimeout: 15 * time.Minute,
+			Preprocessing: "translation-v2-compact", IndexTimeout: 15 * time.Minute,
 			PollInterval: time.Minute, MaxBatches: 100,
 		},
 		SDE: SDE{
@@ -383,6 +386,9 @@ func (c Config) Validate() error {
 }
 
 func (c LLM) Validate() error {
+	if err := c.validateSampling(); err != nil {
+		return err
+	}
 	switch c.Driver {
 	case "openai", "openrouter", "anthropic":
 	default:

@@ -204,12 +204,17 @@ func (s *Store) Search(ctx context.Context, generation, scope, query string, lim
 	limit = min(limit, 128)
 	rows, err := s.pool.Query(ctx, `SELECT document FROM glossary_documents d
 		WHERE generation=$1 AND scope=$2 AND tokens && $3::text[]
-		ORDER BY
-			(EXISTS(SELECT 1 FROM jsonb_each_text(document->'names') n
-				WHERE strpos(lower($4::text),lower(n.value))>0)
-			 OR (document->>'slang' <> '' AND strpos(lower($4::text),lower(document->>'slang'))>0)) DESC,
-			cardinality(ARRAY(SELECT unnest(d.tokens) INTERSECT SELECT unnest($3::text[]))) DESC,
-			document_id LIMIT $5`,
+			AND (NOT EXISTS(SELECT 1 FROM unnest($3::text[]) q WHERE char_length(q)>=2)
+				OR EXISTS(SELECT 1 FROM unnest(d.tokens) t WHERE t=ANY($3) AND char_length(t)>=2))
+		ORDER BY GREATEST((SELECT COALESCE(max(CASE
+			WHEN char_length(n.value)>=2 AND strpos(lower($4::text),lower(n.value))>0 THEN 1000000+char_length(n.value)
+			WHEN strpos(n.value,'级')>2 AND strpos(lower($4::text),lower(left(n.value,strpos(n.value,'级')-1)))>0 THEN strpos(n.value,'级')-1
+			WHEN strpos(n.value,'舰')>2 AND strpos(lower($4::text),lower(left(n.value,strpos(n.value,'舰')-1)))>0 THEN strpos(n.value,'舰')-1
+			ELSE 0 END),0) FROM jsonb_each_text(document->'names') n),
+			CASE WHEN char_length(document->>'slang')>=2 AND strpos(lower($4::text),lower(document->>'slang'))>0
+				THEN 1000000+char_length(document->>'slang') ELSE 0 END) DESC,
+			cardinality(ARRAY(SELECT token FROM (SELECT unnest(d.tokens) INTERSECT SELECT unnest($3::text[])) matched(token) WHERE char_length(token)>=2)) DESC,
+			char_length((document->'names')::text),document_id LIMIT $5`,
 		generation, scope, retrieval.Tokens(query), query, limit)
 	if err != nil {
 		return nil, err

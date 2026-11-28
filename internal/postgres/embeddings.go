@@ -258,11 +258,20 @@ func (s *Store) IndexEmbeddings(ctx context.Context, client *embedding.Client, g
 // HybridSearch authorizes and pins document membership before cosine ranking.
 // Cache entries alone cannot authorize a document or expose another scope.
 func (s *Store) HybridSearch(ctx context.Context, indexID, scope, query string, vector []float32, limit int) ([]glossary.Term, error) {
+	return s.HybridSearchMulti(ctx, indexID, scope, query, [][]float32{vector}, limit)
+}
+
+func (s *Store) HybridSearchMulti(ctx context.Context, indexID, scope, query string, vectors [][]float32, limit int) ([]glossary.Term, error) {
+	if len(vectors) == 0 || len(vectors) > 8 {
+		return nil, errors.New("hybrid search requires between one and eight query vectors")
+	}
 	if limit <= 0 {
 		return []glossary.Term{}, nil
 	}
-	if err := validateVector(vector); err != nil {
-		return nil, err
+	for _, vector := range vectors {
+		if err := validateVector(vector); err != nil {
+			return nil, err
+		}
 	}
 	limit = min(limit, 128)
 	var profile, glossaryGeneration, sdeGeneration string
@@ -271,60 +280,71 @@ func (s *Store) HybridSearch(ctx context.Context, indexID, scope, query string, 
 		FROM embedding_indexes i JOIN embedding_profiles p USING(profile)
 		WHERE i.index_id=$1 AND i.complete`, indexID).
 		Scan(&profile, &glossaryGeneration, &sdeGeneration, &dimensions)
-	if err != nil || dimensions != len(vector) {
+	if err != nil {
 		return nil, errors.New("complete compatible embedding index is unavailable")
 	}
-	custom, err := s.Search(ctx, glossaryGeneration, scope, query, limit, nil)
+	for _, vector := range vectors {
+		if dimensions != len(vector) {
+			return nil, errors.New("complete compatible embedding index is unavailable")
+		}
+	}
+	lexical, err := s.Grounded(ctx, glossaryGeneration, scope, sdeGeneration, query, limit)
 	if err != nil {
 		return nil, err
 	}
-	official, err := s.SearchSDE(ctx, sdeGeneration, query, limit)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := s.pool.Query(ctx, `WITH authorized AS MATERIALIZED(
-		SELECT m.source,m.scope,m.document_id,c.embedding FROM embedding_index_documents m
-		JOIN embedding_cache c ON c.profile=$2 AND c.scope=m.scope AND c.content_hash=m.content_hash
-		WHERE m.index_id=$1 AND (m.source='sde' OR m.scope=$3)
-	)
-	SELECT a.source,CASE WHEN a.source='glossary' THEN
-		(SELECT g.document FROM glossary_documents g WHERE g.generation=$4 AND g.scope=a.scope AND g.document_id=a.document_id)
-	ELSE (SELECT e.document FROM sde_dataset_tables d JOIN sde_documents e USING(table_key)
-		WHERE d.generation=$5 AND e.document_key=substring(a.document_id FROM 5) LIMIT 1) END,
-		1 - (a.embedding <=> $6) AS cosine_similarity
-	FROM authorized a ORDER BY a.embedding <=> $6,a.source,a.document_id LIMIT $7`,
-		indexID, profile, scope, glossaryGeneration, sdeGeneration, pgvector.NewVector(vector), limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	dense := []glossary.Term{}
-	scores := []map[string]any{}
-	for rows.Next() {
-		var source string
-		var raw []byte
-		var similarity float64
-		if err := rows.Scan(&source, &raw, &similarity); err != nil {
+	lists := [][]glossary.Term{lexical}
+	allScores := []map[string]any{}
+	for queryIndex, vector := range vectors {
+		rows, err := s.pool.Query(ctx, `WITH authorized AS MATERIALIZED(
+			SELECT m.source,m.scope,m.document_id,c.embedding FROM embedding_index_documents m
+			JOIN embedding_cache c ON c.profile=$2 AND c.scope=m.scope AND c.content_hash=m.content_hash
+			WHERE m.index_id=$1 AND (m.source='sde' OR m.scope=$3)
+		)
+		SELECT a.source,CASE WHEN a.source='glossary' THEN
+			(SELECT g.document FROM glossary_documents g WHERE g.generation=$4 AND g.scope=a.scope AND g.document_id=a.document_id)
+		ELSE (SELECT e.document FROM sde_dataset_tables d JOIN sde_documents e USING(table_key)
+			WHERE d.generation=$5 AND e.document_key=substring(a.document_id FROM 5) LIMIT 1) END,
+			1 - (a.embedding <=> $6) AS cosine_similarity
+		FROM authorized a ORDER BY a.embedding <=> $6,a.source,a.document_id LIMIT $7`,
+			indexID, profile, scope, glossaryGeneration, sdeGeneration, pgvector.NewVector(vector), limit)
+		if err != nil {
 			return nil, err
 		}
-		var term glossary.Term
-		if source == "sde" {
-			var doc sde.Document
-			if err := json.Unmarshal(raw, &doc); err != nil {
+		dense := []glossary.Term{}
+		scores := []map[string]any{}
+		for rows.Next() {
+			var source string
+			var raw []byte
+			var similarity float64
+			if err := rows.Scan(&source, &raw, &similarity); err != nil {
+				rows.Close()
 				return nil, err
 			}
-			term = doc.Candidate()
-		} else if err := json.Unmarshal(raw, &term); err != nil {
+			var term glossary.Term
+			if source == "sde" {
+				var doc sde.Document
+				if err := json.Unmarshal(raw, &doc); err != nil {
+					rows.Close()
+					return nil, err
+				}
+				term = doc.Candidate()
+			} else if err := json.Unmarshal(raw, &term); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			dense = append(dense, term)
+			if debugtrace.Enabled(ctx) {
+				scores = append(scores, map[string]any{"document": term, "cosine_similarity": similarity})
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
 			return nil, err
 		}
-		dense = append(dense, term)
-		if debugtrace.Enabled(ctx) {
-			scores = append(scores, map[string]any{"document": term, "cosine_similarity": similarity})
-		}
+		rows.Close()
+		lists = append(lists, dense)
+		allScores = append(allScores, map[string]any{"query_index": queryIndex, "documents": scores})
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	debugtrace.Add(ctx, "retrieval.hybrid", map[string]any{"index": indexID, "scope": scope, "lexical_glossary": custom, "lexical_sde": official, "semantic": scores})
-	return retrieval.FuseContext(ctx, query, limit, custom, official, dense), nil
+	debugtrace.Add(ctx, "retrieval.hybrid", map[string]any{"index": indexID, "scope": scope, "lexical": lexical, "semantic_queries": allScores})
+	return retrieval.FuseContext(ctx, query, limit, lists...), nil
 }

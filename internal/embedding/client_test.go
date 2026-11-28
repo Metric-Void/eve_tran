@@ -68,6 +68,28 @@ func TestBatchOrderingPreprocessingAndProfiles(t *testing.T) {
 	}
 }
 
+func TestCompactDocumentAndQueryBatch(t *testing.T) {
+	f := embeddingtest.New()
+	defer f.Close()
+	cfg := f.Config()
+	client, err := embedding.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	term := glossary.Term{Names: map[string]string{"en": "Pochven", "zh": "波赫文"}, Context: strings.Repeat("界", 500)}
+	text := client.DocumentText(term)
+	if strings.Count(text, "界") != 240 || !strings.Contains(text, "en: Pochven") {
+		t.Fatal("long descriptions must not drown multilingual entity names")
+	}
+	vectors, err := client.Queries(context.Background(), []string{"full text", "Pochven"})
+	if err != nil || len(vectors) != 2 {
+		t.Fatalf("query anchors: %v %v", vectors, err)
+	}
+	if _, err := client.Queries(context.Background(), []string{"ok", " "}); err == nil {
+		t.Fatal("empty anchor accepted")
+	}
+}
+
 func TestRejectMalformedEmbeddingResponses(t *testing.T) {
 	for _, raw := range []string{
 		`{`, `{}`, `{"data":[]}`,

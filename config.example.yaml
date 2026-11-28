@@ -33,6 +33,11 @@ llm:
   #   tool_calling: false
   # Repairs are opt-in: each attempt can incur another model request.
   output_repair_attempts: 0
+  # Optional sampling controls; omit to keep the provider/model defaults.
+  # temperature: 0.2              # 0–2; Anthropic: 0–1
+  # top_p: 0.9                    # 0–1
+  # top_k: 40                     # >=0; requires model/endpoint support
+  # OpenAI's hosted API does not support top_k; compatible endpoints may.
   # Omit reasoning controls to retain the provider's defaults. Enabling reasoning
   # can increase cost/latency. Effort and budget_tokens are mutually exclusive.
   # reasoning:
@@ -78,7 +83,10 @@ embedding:
   max_input_runes: 4096
   document_prefix: ""
   query_prefix: ""
-  preprocessing: translation-v1
+  # Qwen query-only instruction (documents never receive an instruction):
+  # query_prefix: "Instruct: Retrieve EVE Online terminology entries matching entity names and their context; prioritize base ships, item groups, and regions over cosmetic variants.\nQuery: "
+  # Compact names + at most 240 context runes. Changing this rebuilds vectors.
+  preprocessing: translation-v2-compact
   index_timeout: 15m
   poll_interval: 1m
   max_batches: 100
