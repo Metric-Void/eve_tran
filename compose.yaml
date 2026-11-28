@@ -36,6 +36,7 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       RERANK_API_KEY: ${RERANK_API_KEY:-}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
     ports:
       - "127.0.0.1:${EVE_TRAN_PORT:-8080}:8080"
     volumes:
@@ -89,6 +90,9 @@ services:
       EVE_TRAN_LIVE_CONFIG: /configuration/config.yaml
       EVE_TRAN_DOTENV: "0"
       EVE_TRAN_LIVE_OUTPUT_STRATEGY: ${EVE_TRAN_LIVE_OUTPUT_STRATEGY:-}
+      EVE_TRAN_LIVE_CASE: ${EVE_TRAN_LIVE_CASE:-}
+      EVE_TRAN_LIVE_SHOW_OUTPUT: ${EVE_TRAN_LIVE_SHOW_OUTPUT:-}
+      GIN_MODE: release
       EVE_TRAN_TEST_DATABASE_URL: postgres://eve_tran:isolated-test-password@db-test:5432/eve_tran?sslmode=disable
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
     volumes:

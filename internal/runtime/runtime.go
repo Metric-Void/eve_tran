@@ -9,11 +9,13 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"eve-tran/internal/config"
+	"eve-tran/internal/embedding"
 	"eve-tran/internal/glossary"
 	"eve-tran/internal/postgres"
 	"eve-tran/internal/rerank"
@@ -39,11 +41,28 @@ type Snapshot struct {
 	rerank     config.Rerank
 	sdeClient  *sde.Client
 	sdeState   postgres.SDEState
+	sdeTarget  postgres.SDEState
+	embedder   *embedding.Client
+	index      postgres.EmbeddingState
 }
 
 func (s *Snapshot) Searcher(scope string) retrieval.Searcher {
 	var base retrieval.Searcher
-	if s.database != nil && s.sdeState.Generation != "" {
+	if s.embedder != nil {
+		base = retrieval.SearchFunc(func(ctx context.Context, query string, limit int) ([]glossary.Term, error) {
+			if limit <= 0 || strings.TrimSpace(query) == "" {
+				return []glossary.Term{}, nil
+			}
+			if !s.index.Complete {
+				return nil, errors.New("embedding index is awaiting initial indexing")
+			}
+			vector, err := s.embedder.Query(ctx, query)
+			if err != nil {
+				return nil, err
+			}
+			return s.database.HybridSearch(ctx, s.index.ID, scope, query, vector, limit)
+		})
+	} else if s.database != nil && s.sdeState.Generation != "" {
 		base = retrieval.SearchFunc(func(ctx context.Context, query string, limit int) ([]glossary.Term, error) {
 			return s.database.Grounded(ctx, s.Glossary.Revision, scope, s.sdeState.Generation, query, limit)
 		})
@@ -65,6 +84,12 @@ func (s *Snapshot) CheckDatabase(ctx context.Context) error {
 }
 
 func (s *Snapshot) GroundingMode() string {
+	if s.HasEmbeddings() {
+		if s.HasSDE() {
+			return "hybrid_sde_database"
+		}
+		return "hybrid_glossary_database"
+	}
 	if s.HasSDE() {
 		return "sde_database"
 	}
@@ -76,7 +101,13 @@ func (s *Snapshot) GroundingMode() string {
 
 func (s *Snapshot) HasSDE() bool { return s.sdeState.Generation != "" }
 
-func (s *Snapshot) AwaitingSDE() bool { return s.sdeClient != nil && !s.HasSDE() }
+func (s *Snapshot) AwaitingSDE() bool {
+	return s.sdeClient != nil && !s.HasSDE() && s.sdeTarget.Generation == ""
+}
+
+func (s *Snapshot) HasEmbeddings() bool { return s.embedder != nil && s.index.Complete }
+
+func (s *Snapshot) AwaitingEmbeddings() bool { return s.embedder != nil && !s.index.Complete }
 
 func (s *Snapshot) Authenticate(token string) (string, bool) {
 	if len(token) < 16 || len(token) > 512 {
@@ -92,20 +123,22 @@ func (s *Snapshot) Authenticate(token string) (string, bool) {
 }
 
 type Store struct {
-	path           string
-	factory        Factory
-	current        atomic.Pointer[Snapshot]
-	mu             sync.Mutex
-	database       *postgres.Store
-	databaseConfig config.Database
-	databaseHash   [32]byte
-	sdeCancel      context.CancelFunc
-	workers        sync.WaitGroup
-	closed         bool
+	path            string
+	factory         Factory
+	current         atomic.Pointer[Snapshot]
+	mu              sync.Mutex
+	database        *postgres.Store
+	databaseConfig  config.Database
+	databaseHash    [32]byte
+	sdeCancel       context.CancelFunc
+	embeddingCancel context.CancelFunc
+	indexWake       chan struct{}
+	workers         sync.WaitGroup
+	closed          bool
 }
 
 func New(ctx context.Context, path string, factory Factory) (*Store, error) {
-	s := &Store{path: path, factory: factory}
+	s := &Store{path: path, factory: factory, indexWake: make(chan struct{}, 1)}
 	if err := s.Reload(ctx); err != nil {
 		s.Close()
 		return nil, err
@@ -121,6 +154,9 @@ func (s *Store) Close() {
 	s.closed = true
 	if s.sdeCancel != nil {
 		s.sdeCancel()
+	}
+	if s.embeddingCancel != nil {
+		s.embeddingCancel()
 	}
 	s.mu.Unlock()
 	s.workers.Wait()
@@ -176,6 +212,11 @@ func (s *Store) Reload(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	embedder, err := embedding.New(cfg.Embedding)
+	if err != nil {
+		return err
+	}
+	var index postgres.EmbeddingState
 	if cfg.Database.Enabled {
 		dbctx, cancel := context.WithTimeout(ctx, cfg.Database.ConnectTimeout)
 		defer cancel()
@@ -198,10 +239,26 @@ func (s *Store) Reload(ctx context.Context) error {
 				return errors.New("could not load SDE generation")
 			}
 		}
+		if embedder != nil {
+			index, err = s.database.EmbeddingIndex(dbctx, embedder.Profile().ID, terms.Revision, sdeState.Generation)
+			if err != nil {
+				return errors.New("could not load embedding index")
+			}
+		}
 	}
 	next := &Snapshot{Server: cfg.Server, Glossary: terms, Translator: provider}
 	next.database, next.rerank = s.database, cfg.Rerank
 	next.sdeClient, next.sdeState = client, sdeState
+	next.sdeTarget, next.embedder, next.index = sdeState, embedder, index
+	// A compatible previous complete pair can serve while a newer SDE generation
+	// is being indexed. Never mix new documents with an old vector manifest.
+	if old := s.Current(); old != nil && embedder != nil && !index.Complete &&
+		old.HasEmbeddings() && old.embedder.Profile().ID == embedder.Profile().ID &&
+		old.Glossary.Revision == terms.Revision &&
+		((client == nil && old.sdeClient == nil) ||
+			(client != nil && old.sdeClient != nil && client.SourceID() == old.sdeClient.SourceID())) {
+		next.index, next.sdeState = old.index, old.sdeState
+	}
 	// Avoid assigning a typed nil *rerank.Client to an interface.
 	if ranker != nil {
 		next.ranker = ranker
@@ -214,6 +271,33 @@ func (s *Store) Reload(ctx context.Context) error {
 	s.databaseConfig, s.databaseHash = cfg.Database, databaseHash
 	if s.sdeCancel != nil {
 		s.sdeCancel()
+	}
+	if s.embeddingCancel != nil {
+		s.embeddingCancel()
+	}
+	if embedder != nil {
+		workerCtx, cancel := context.WithCancel(context.Background())
+		s.embeddingCancel = cancel
+		s.workers.Add(1)
+		go func() {
+			defer s.workers.Done()
+			for {
+				pending := s.refreshEmbeddings(workerCtx, embedder, cfg.Embedding)
+				delay := cfg.Embedding.PollInterval
+				if pending {
+					delay = min(delay, 5*time.Second)
+				}
+				timer := time.NewTimer(delay)
+				select {
+				case <-workerCtx.Done():
+					timer.Stop()
+					return
+				case <-s.indexWake:
+					timer.Stop()
+				case <-timer.C:
+				}
+			}
+		}()
 	}
 	if client != nil {
 		workerCtx, cancel := context.WithCancel(context.Background())
@@ -268,7 +352,52 @@ func (s *Store) refreshSDE(ctx context.Context, client *sde.Client, timeout time
 		return result.Busy
 	}
 	next := *current
-	next.sdeState = state
+	next.sdeTarget = state
+	if next.embedder == nil {
+		next.sdeState = state
+	}
 	s.current.Store(&next)
+	select {
+	case s.indexWake <- struct{}{}:
+	default:
+	}
 	return result.Busy
+}
+
+func (s *Store) refreshEmbeddings(ctx context.Context, client *embedding.Client, cfg config.Embedding) bool {
+	captured := s.Current()
+	if captured.embedder != client || captured.AwaitingSDE() || ctx.Err() != nil {
+		return false
+	}
+	probe, cancel := context.WithTimeout(ctx, cfg.IndexTimeout)
+	defer cancel()
+	target := captured.sdeTarget
+	progress, err := s.database.IndexEmbeddings(probe, client, captured.Glossary.Revision, target.Generation, cfg.MaxBatches)
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.Warn("embedding indexing failed; retaining complete search generation")
+		}
+		return false
+	}
+	state := progress.EmbeddingState
+	if progress.Busy {
+		state, err = s.database.EmbeddingIndex(probe, client.Profile().ID, captured.Glossary.Revision, target.Generation)
+		if err != nil {
+			return true
+		}
+	}
+	if !state.Complete {
+		return progress.Busy || progress.Pending
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current := s.Current()
+	if s.closed || ctx.Err() != nil || current.embedder != client ||
+		current.Glossary.Revision != captured.Glossary.Revision || current.sdeTarget.Generation != target.Generation {
+		return false
+	}
+	next := *current
+	next.index, next.sdeState = state, target
+	s.current.Store(&next)
+	return false
 }

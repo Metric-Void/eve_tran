@@ -18,7 +18,7 @@ func TestLoadRelativePathsAndDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cfg.Glossaries["shared"] != filepath.Join(dir, "words.csv") ||
-		cfg.Server.MaxBodyBytes != 65536 || cfg.LLM.MaxToolCalls != 6 {
+		cfg.Server.MaxBodyBytes != 65536 || cfg.LLM.MaxToolCalls != 6 || cfg.LLM.OutputStrategy != "auto" {
 		t.Fatalf("unexpected configuration: %#v", cfg)
 	}
 }
@@ -26,6 +26,14 @@ func TestLoadRelativePathsAndDefaults(t *testing.T) {
 func TestRejectInvalidConfiguration(t *testing.T) {
 	for _, content := range []string{
 		"unknown: true\n",
+		"embedding:\n  enabled: true\n",
+		"embedding:\n  dimensions: 0\n",
+		"embedding:\n  dimensions: 16001\n",
+		"embedding:\n  batch_size: 129\n",
+		"embedding:\n  max_batches: 0\n",
+		"embedding:\n  preprocessing: unknown\n",
+		"embedding:\n  endpoint: https://secret@example.com/embeddings\n",
+		"embedding:\n  api_key_env: sk-accidental-key\n",
 		"sde:\n  enabled: true\n",
 		"sde:\n  tables: [npcStations]\n",
 		"sde:\n  tables: [types, types]\n",

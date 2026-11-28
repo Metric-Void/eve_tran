@@ -64,11 +64,19 @@ Select by protocol, not model name. Claude accessed through OpenRouter uses the
 OpenRouter adapter. Endpoint, model, credential environment variable, timeouts,
 and output strategy are configurable. Embeddings are a separate provider/model.
 
-Native JSON Schema is preferred. A terminal `submit_translation` tool is the
-compatibility strategy for tool-capable endpoints without native schema output.
-Both paths validate locally and bound tool calls, output size, and duration.
-Never silently downgrade to prompt-only JSON. Model/provider compatibility must
-be tested, especially simultaneous tools and structured output. On OpenRouter,
+Output strategy is normally omitted. Auto mode prefers native JSON Schema,
+then a final `submit_translation` function call, then locally validated prompt
+JSON for models supporting neither. The last mode warns about the weaker
+provider guarantee. All paths retain local validation and request/repair budgets.
+Tool-less models keep upfront RAG but receive no callable tools or tool-choice
+fields. Target language is a trusted system instruction; source data is explicitly
+named `source_text`, distinct from final output `text`.
+
+OpenRouter auto mode checks public endpoint capabilities at preparation/reload,
+not through paid trial generations; eligible endpoints honor provider allow/deny
+filters. Other protocols assume native schema/tools unless optional capability
+hints override that assumption. No model switching or paid retries occur because
+of poor output, authentication failures, or timeouts. On OpenRouter, continue to
 require supported parameters and constrain routing as necessary.
 
 ## Data and retrieval
@@ -93,11 +101,34 @@ invent station names from metadata. `stationOperations` can optionally supply
 localized operation names, not complete station names. Repetitive moon/planet
 names need not all have embeddings. Use language-aware segmentation for CJK retrieval.
 
-A custom Eino `Retriever` wraps domain-specific PostgreSQL retrieval. Fuse
-lexical and semantic candidates, deduplicate by concept, then apply precedence.
+The Eino translation loop uses a domain-specific PostgreSQL search service, with
+a bounded Eino `Embedder` for independent OpenAI-compatible embedding endpoints.
+Fuse lexical and semantic candidates with reciprocal-rank fusion and an exact
+surface-match boost; deduplicate document identities, not overlapping names.
 Tenant filters must apply inside every retrieval and lookup operation. Embedding
 model/dimensions/preprocessing form an immutable generation; changing them
 requires reindexing.
+
+An embedding profile fingerprints endpoint, model, dimensions, preprocessing,
+input cap, dimension-request mode, and document/query prefixes. Deterministic
+document text contains sorted language/name pairs, slang, and sense context—not
+game or glossary IDs. Source-document fingerprints plus the profile prevent
+incompatible cache reuse. Glossary cache reuse is scope-local; official SDE
+vectors use a separate public scope. Each provider batch contains only one scope.
+Vectors are unit-normalized before storage/query to keep float32 cosine arithmetic
+stable; this does not change cosine ranking.
+
+An immutable manifest pins glossary/SDE document membership. Successful vector
+batches commit independently; indexing resumes from missing scope/content hashes.
+Only complete manifests are searchable. Index/query calls have input, response,
+time and batch budgets; malformed/non-finite/zero/wrong-dimension vectors fail
+explicitly, without HTTP retries or fallback. Query embedding failures do not
+silently downgrade to lexical search. Optional reranking follows fusion.
+Cosine ranking currently scans the authorized vectors exactly; ANN indexing and
+large-corpus latency tuning are hardening work. Exact pgvector storage/scans allow
+up to 16,000 dimensions, including native Qwen3 Embedding 8B's 4096. This is
+separate from the 2000-dimension `vector` ANN index limit. Expected/returned
+dimension mismatches log a warning and fail; no automatic vector resizing occurs.
 
 ## Synchronization and statelessness
 
@@ -125,10 +156,19 @@ requests' pinned generations. Failures preserve last-good data.
 
 SDE synchronization is opt-in and makes no model or embedding requests. With SDE
 enabled, an empty database is not ready until asynchronous bootstrap completes.
-With SDE disabled, readiness explicitly reports a glossary-only mode. Translations
-may still proceed during bootstrap, with an SDE-unavailable warning. Production
-embedding generation remains pending. Historical generations are currently retained
-indefinitely; safe pruning/rollback policy is a later hardening task.
+With SDE disabled, readiness explicitly reports a glossary-only mode. With
+embeddings disabled, translations may proceed during SDE bootstrap with an
+SDE-unavailable warning. With embeddings enabled, readiness and translation wait
+for a complete initial manifest. Later SDE updates remain pending until their
+vectors are complete; requests continue against the last-good SDE/index pair.
+Provider/preprocessing/glossary changes without a compatible complete manifest
+require indexing before requests resume. Historical generations/caches are
+currently retained indefinitely; safe pruning is a later hardening task.
+
+Local output validation protects literal URLs, inline-code spans, UUIDs, numeric
+tokens (including occurrence counts), and markup tag order. Unchanged actions
+still return the exact original. This is conservative literal validation, not
+verification of every identifier, natural-language quantity, or semantic claim.
 
 ## Reload and security
 

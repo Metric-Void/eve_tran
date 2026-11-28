@@ -220,6 +220,9 @@ func (handlers) Ready(ctx context.Context, _ api.ReadyRequestObject) (api.ReadyR
 	if stateOf(ctx).snapshot.AwaitingSDE() {
 		return nil, &httpError{503, "sde_unavailable", "Official translation data is awaiting initial synchronization"}
 	}
+	if stateOf(ctx).snapshot.AwaitingEmbeddings() {
+		return nil, &httpError{503, "embedding_unavailable", "Semantic retrieval is awaiting initial indexing"}
+	}
 	return api.Ready200JSONResponse{Status: stateOf(ctx).snapshot.GroundingMode()}, nil
 }
 
@@ -234,6 +237,9 @@ func (handlers) Translate(ctx context.Context, input api.TranslateRequestObject)
 	state := stateOf(ctx)
 	if state.snapshot.Translator == nil {
 		return nil, &httpError{503, "provider_unavailable", "Translation provider is disabled"}
+	}
+	if state.snapshot.AwaitingEmbeddings() {
+		return nil, &httpError{503, "embedding_unavailable", "Semantic retrieval is awaiting initial indexing"}
 	}
 	result, err := state.snapshot.Translator.Translate(ctx, translation.Request{
 		Text: input.Body.Text, TargetLanguage: target,

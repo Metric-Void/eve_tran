@@ -2,7 +2,7 @@ openapi: 3.0.3
 info:
   title: eve-tran
   version: 0.1.0
-  description: EVE translation API with scoped glossary and optional official SDE grounding.
+  description: EVE translation API with scoped terminology, optional SDE grounding, and optional hybrid semantic retrieval.
 paths:
   /healthz:
     get:
@@ -19,7 +19,7 @@ paths:
       operationId: ready
       responses:
         "200":
-          description: Provider configured, database reachable, and initial SDE dataset available when enabled (no live provider probe)
+          description: Provider configured, database reachable, and enabled SDE/embedding generations available (no live provider probe)
           content:
             application/json:
               schema:

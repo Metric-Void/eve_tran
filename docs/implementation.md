@@ -50,11 +50,32 @@
   and optional reranking. Distinct senses are not merged on overlapping names.
 * Fixture-backed client, PostgreSQL, runtime, and HTTP readiness/warning tests.
 
+## Embedding/hybrid retrieval slice
+
+* Independent, disabled-by-default OpenAI-compatible embedding configuration and
+  bounded Eino Embedder; optional separate credential environment/file.
+* Stable preprocessing and vector-space profiles covering endpoint, model,
+  dimensions, prefixes, and input caps. Strict response ordering/dimension/value
+  validation with no per-call retries or silent fallback.
+* Scope-isolated vector caches and immutable document manifests; committed batch
+  resume, unchanged-content reuse, singleton indexing, deletion handling, and
+  complete-generation activation.
+* Production document and query embeddings, authorized exact cosine ranking,
+  lexical/semantic rank fusion, exact-name/slang boosts, and optional reranking.
+* Atomic runtime SDE/index pairs: initial indexing blocks readiness/translation;
+  later SDE indexing failures retain the last-good pair.
+* Literal protected-content validation with the existing bounded repair policy.
+* Deterministic HTTP/PostgreSQL tests for semantic retrieval, homonyms, CJK, slang,
+  sparse names, tenant isolation, model/dimension changes, resume and reload.
+
 ## Verification
 
 Compose's race-enabled suite passes against PostgreSQL 17.12 / pgvector 0.8.7;
 `go vet ./...` passes. The non-root, read-only app image was checked through
 Swagger, liveness, and its container health-check command.
+
+The embedding milestone was checked on 2026-11-28 using deterministic local HTTP
+fixtures and real Compose PostgreSQL/pgvector; it did not use billable endpoints.
 
 The full public SDE smoke passed for release `20261127T110709Z`: nine tables,
 67,863 source records and 40,418 flat translation documents. Official multilingual
@@ -63,7 +84,7 @@ no application data or provider credentials were used. CCP's pinned URLs redirec
 to content-addressed blobs, so redirects are restricted to the exact manifest
 table version on the same origin.
 
-The supplied OpenRouter model advertises tools but not native JSON Schema output.
+The initially supplied OpenRouter model advertised tools but not native JSON Schema output.
 Native mode is rejected by the free metadata preflight. Of two explicitly
 tool-strategy generation attempts, the second (reasoning disabled) passed
 structured schema/action checks but failed exact Chinese terminology assertions.
@@ -71,14 +92,69 @@ No further generation calls were made and `config.yaml` was not modified during
 those live checks. Live target-language passthrough was not reached; its deterministic
 tests pass. See `plan.md` for the remaining evaluation work.
 
+On 2026-11-28, the user added `qwen/qwen3-embedding-8b` and authorized live tests.
+The endpoint and credential reference were correct; local configuration was
+corrected to request 1536 dimensions explicitly, add Qwen's query-instruction
+format, and allow a 30-second request timeout. A first 10-second probe timed out
+without headers; its billed usage is unknown. The corrected one-request batch
+passed dimensions, unit norms, and three public semantic matches (Raven, Jita,
+guitar). OpenRouter reported 173 input tokens and $0.00000173 for that successful
+batch. No full-corpus index was started.
+
+The newly configured `nvidia/nemotron-3-ultra-550b-a55b:free` likewise advertises
+tools but not native JSON Schema; its configured strategy was corrected to
+`terminal_tool`. A live translation passed structured output/action checks but
+failed Chinese glossary-term assertions. A separately selected live passthrough
+case passed, preserving the exact original. Two chat generation requests were
+made for these checks, with no automatic retries or model fallback.
+
+The user subsequently requested native rather than reduced embedding dimensions.
+Configuration now uses `dimensions: 4096`, `send_dimensions: false`; a versioned
+migration expands existing profile/cache/vector constraints from 2000 to 16000
+dimensions for exact cosine scans. Wrong returned dimensions produce a warning
+and error, never resizing vectors. A native-size live check passed all three
+matches in 1.48 seconds, with 173 input tokens and reported cost $0.00000173.
+Compose tests verify storage/search at 4096 dimensions.
+
+The replacement chat model is `qwen/qwen3.8-flash`. Native-schema output is
+advertised and was selected. Its live observed translation was
+`把乌鸦级移到吉他。` for `Move the Raven to Jita.`, passing both glossary names;
+exact original-string passthrough also passed. The old Nemotron harness retained
+the failed assertion but not its generated text, so its exact earlier response
+cannot be reconstructed. The harness now uses a fixed public glossary and supports
+explicit exact-output diagnostics for those synthetic cases. Two new-model chat
+requests were made; this is still only a smoke, not a reviewed quality benchmark.
+
+The user then restored `nvidia/nemotron-3.5-lightning:free` and requested automatic
+output selection and future tool-less support. `output_strategy` is now optional
+(default `auto`): native schema first, final function call next, locally validated
+prompt JSON last. OpenRouter uses public endpoint capabilities; other protocols
+accept optional capability hints. Tool-less models retain automatic retrieval
+without receiving tools or tool-choice fields. Metadata failures do not trigger
+paid probes; bad translations/timeouts do not trigger model/strategy switching.
+
+The reproduced Nemotron failure was a valid final function call containing
+`{"text":"Move the Raven to Jita.","action":"translated","detected_languages":["en"]}`:
+it copied English while claiming to translate. This was an instruction-following
+failure, not a function-call/schema failure. The target language was then made
+an explicit trusted system instruction and the input field renamed `source_text`
+to distinguish it from output `text`. One bounded verification returned
+`把乌鸦级运到吉他。`, passing the glossary smoke. This is a narrow observed
+improvement, not proof of general translation reliability. A separately selected
+passthrough case also passed: the model selected the correct unchanged action,
+and local validation restored the exact original whitespace/newline as designed.
+Three generation requests were made for reproduction and verification, with
+no model switching, hidden repair requests, or full-corpus indexing.
+
 ## Remaining
 
-Follow [the step-by-step plan](plan.md) for production embedding generation,
-full hybrid RAG, evaluations, and deployment hardening.
+Follow [the step-by-step plan](plan.md) for reviewed/live translation-quality
+evaluation, provider compatibility checks, and deployment hardening.
 
-The running app uses memory exact-match or database lexical terminology retrieval,
-including flat official translation documents when SDE is enabled and synchronized.
-Production query embeddings are not generated yet. Vector integration tests use
-synthetic vectors, not paid embedding calls. Language classification relies on the
-configured LLM; no numerical confidence is exposed. Public SDE retrieval is
-verified, but no new live translation-quality evaluation was performed.
+The app uses memory exact-match/database lexical retrieval when embeddings are
+disabled, or actual HTTP document/query embeddings and hybrid database retrieval
+when enabled. Default tests use deterministic local embedding endpoints; paid calls
+require explicit live-test opt-in. Qwen/OpenRouter embedding compatibility is
+verified by the small smokes above, not a broad quality benchmark. The replacement
+chat model passes the narrow smoke; broader terminology quality is not verified. Language classification still
+relies on the configured LLM; no numerical confidence is exposed.

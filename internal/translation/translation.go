@@ -107,6 +107,9 @@ func Decode(raw string, request Request) (Result, error) {
 		if strings.TrimSpace(result.Text) == "" {
 			return result, errors.New("translated text must not be empty")
 		}
+		if err := validateProtected(request.Text, result.Text); err != nil {
+			return result, err
+		}
 	case UnchangedTarget:
 		if len(result.DetectedLanguages) != 1 {
 			return result, errors.New("target-language passthrough requires one prose language")

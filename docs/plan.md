@@ -48,11 +48,14 @@ and lookup tools, while disabling it makes no additional external calls.
 
 ## 4. Verify the configured OpenRouter endpoint economically
 
-- [x] Keep `config.yaml` unchanged and avoid printing credentials or provider bodies.
+- [x] Avoid printing credentials/provider bodies; change real settings only with
+  user authorization (initial checks left configuration unchanged).
 - [x] Add an opt-in live test using the configured model and output strategy.
 - [x] Cap live checks at two short translations, 512 output tokens per generation,
-  zero lookup rounds, no automatic strategy/model fallback, and no automatic retries.
-- [ ] Check one translated message and one exact original-string passthrough.
+  zero lookup rounds, capability-based strategy selection before generation,
+  no automatic model fallback, and no network retries.
+- [x] Check one translated message and one exact original-string passthrough
+  (passed with the replacement Qwen3.8 Flash, not the earlier Nemotron).
 - [x] Document/test tool-based structured output for models without native JSON
   Schema. Keep optional validation repairs bounded and disabled during live smoke.
 - [x] Report incompatible model capabilities or depleted/rate-limited credits
@@ -73,6 +76,27 @@ disabling reasoning for the small token budget, the second passed schema/action
 validation but failed exact Chinese EVE terminology assertions. Live calls stopped
 at that limit. The already-target-language case was not reached live. This is not
 a passing translation-quality evaluation; no alternative model was tried.
+
+User-authorized follow-up on 2026-11-28: the newly configured Nemotron Ultra
+model's output strategy was corrected to `terminal_tool`. One generation passed
+schema/action checks but failed Chinese terminology assertions; a separately
+selected target-language case passed exact original-string preservation. Step 4's
+combined translation-quality gate remains open.
+
+The next configured model, `qwen/qwen3.8-flash`, passed both cases using native
+JSON Schema. Observed translation: `把乌鸦级移到吉他。`; passthrough preserved the exact
+input. The earlier Nemotron text was not retained, only its failed terminology
+assertion. Future public-fixture checks can explicitly print observed text.
+Broader reviewed quality evaluation remains in step 7.
+
+After the user restored Nemotron 3.5 Lightning, auto selection chose final-tool
+output from public capabilities. Captured failure: it returned the English source
+unchanged while declaring `translated`. Making the target language a trusted
+system instruction and naming source data `source_text` produced
+`把乌鸦级运到吉他。` in one subsequent bounded check. Strategy selection is now
+optional/automatic and tool-less models retain upfront RAG with strict local JSON
+validation. The separate exact-input passthrough case passed as well. Broad model
+evaluation remains pending.
 
 ## 5. Implement official SDE synchronization
 
@@ -95,16 +119,33 @@ which was removed afterward. No model/embedding requests were made.
 
 ## 6. Add production embedding generation and hybrid RAG
 
-- [ ] Configure embeddings independently from chat/rerank.
-- [ ] Track model, dimensions, preprocessing version, and content fingerprints.
-- [ ] Batch and resume indexing; reuse unchanged embeddings.
-- [ ] Generate query embeddings and fuse exact, lexical, and semantic candidates.
-- [ ] Expand translation-document lookup and protected-content validation, without
+- [x] Configure embeddings independently from chat/rerank.
+- [x] Track model, dimensions, preprocessing version, and content fingerprints.
+- [x] Batch and resume indexing; reuse unchanged embeddings.
+- [x] Generate query embeddings and fuse exact, lexical, and semantic candidates.
+- [x] Expand translation-document lookup and protected-content validation, without
   introducing canonical game-ID tools or a persisted entity graph.
-- [ ] Evaluate homonyms, slang, CJK tokenization, and missing translations.
+- [x] Evaluate candidate recall for homonyms, slang, CJK, and sparse translations
+  using deterministic fixtures. Actual translation-quality evaluation remains in step 7.
 
 Done when production requests use actual embedding retrieval, not merely a vector
 column or synthetic test vectors.
+
+Embeddings are disabled by default. When enabled, the production path makes
+bounded OpenAI-compatible HTTP document/query embedding requests via an Eino
+Embedder, then searches PostgreSQL cosine vectors. Compose tests exercise this
+complete path with deterministic local HTTP vectors, not a paid provider. No
+third-party embedding compatibility or live translation-quality claim is made.
+
+Subsequent user-authorized Qwen/OpenRouter smoke verified 1536-dimensional output
+and three public semantic matches in one six-input request: 173 input tokens,
+reported cost $0.00000173. The earlier 10-second attempt timed out; its usage is
+unknown. Only small probes ran, not full-corpus indexing or a retrieval-quality
+benchmark. Settings and exact corrections are recorded in `implementation.md`.
+At the user's request, configuration then changed to native 4096 output without
+requesting reduction, verified live with the same three semantic matches and
+reported cost. Migration/tests cover native 4096 storage and cosine ranking;
+returned-size mismatches log a warning and fail.
 
 ## 7. Harden and package
 

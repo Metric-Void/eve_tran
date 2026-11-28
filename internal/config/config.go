@@ -28,6 +28,7 @@ type Config struct {
 	Database   Database          `yaml:"database"`
 	Rerank     Rerank            `yaml:"rerank"`
 	SDE        SDE               `yaml:"sde"`
+	Embedding  Embedding         `yaml:"embedding"`
 }
 
 type Server struct {
@@ -55,8 +56,16 @@ type LLM struct {
 	MaxToolCalls         int               `yaml:"max_tool_calls"`
 	OutputStrategy       string            `yaml:"output_strategy"`
 	OutputRepairAttempts int               `yaml:"output_repair_attempts"`
+	Capabilities         Capabilities      `yaml:"capabilities,omitempty"`
 	Headers              map[string]string `yaml:"headers"`
 	ExtraBody            map[string]any    `yaml:"extra_body"`
+}
+
+// Capabilities are optional hints for endpoints without model metadata.
+type Capabilities struct {
+	NativeJSONSchema *bool `yaml:"native_json_schema,omitempty"`
+	ToolCalling      *bool `yaml:"tool_calling,omitempty"`
+	ForcedToolChoice *bool `yaml:"forced_tool_choice,omitempty"`
 }
 
 type Database struct {
@@ -87,6 +96,54 @@ type SDE struct {
 	MaxRecords     int           `yaml:"max_records"`
 }
 
+// Embedding is independent of the chat/rerank providers. Endpoint is the full
+// OpenAI-compatible embeddings URL; credentials are optional for trusted hosts.
+type Embedding struct {
+	Enabled        bool          `yaml:"enabled"`
+	Endpoint       string        `yaml:"endpoint"`
+	Model          string        `yaml:"model"`
+	APIKeyEnv      string        `yaml:"api_key_env"`
+	APIKeyFile     string        `yaml:"api_key_file"`
+	Dimensions     int           `yaml:"dimensions"`
+	SendDimensions bool          `yaml:"send_dimensions"`
+	Timeout        time.Duration `yaml:"timeout"`
+	BatchSize      int           `yaml:"batch_size"`
+	MaxInputRunes  int           `yaml:"max_input_runes"`
+	DocumentPrefix string        `yaml:"document_prefix"`
+	QueryPrefix    string        `yaml:"query_prefix"`
+	Preprocessing  string        `yaml:"preprocessing"`
+	IndexTimeout   time.Duration `yaml:"index_timeout"`
+	PollInterval   time.Duration `yaml:"poll_interval"`
+	MaxBatches     int           `yaml:"max_batches"`
+}
+
+func (c Embedding) Validate() error {
+	if c.Dimensions < 1 || c.Dimensions > 16000 || c.BatchSize < 1 || c.BatchSize > 128 ||
+		c.MaxInputRunes < 256 || c.MaxInputRunes > 16000 || c.Timeout <= 0 || c.Timeout > time.Minute ||
+		c.IndexTimeout <= 0 || c.IndexTimeout > 30*time.Minute ||
+		c.PollInterval < time.Second || c.PollInterval > time.Hour || c.MaxBatches < 1 || c.MaxBatches > 1000 {
+		return errors.New("invalid embedding dimensions, input, batch, or time budgets")
+	}
+	if c.Preprocessing != "translation-v1" || len(c.DocumentPrefix) > 256 || len(c.QueryPrefix) > 256 ||
+		strings.ContainsRune(c.DocumentPrefix+c.QueryPrefix, 0) {
+		return errors.New("unsupported embedding preprocessing or prefixes")
+	}
+	if err := validateCredential(c.APIKeyEnv, c.APIKeyFile); err != nil {
+		return err
+	}
+	if c.Enabled || c.Endpoint != "" {
+		u, err := url.Parse(c.Endpoint)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" ||
+			u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			return errors.New("embedding.endpoint must be a credential-free HTTP(S) URL")
+		}
+	}
+	if c.Enabled && (strings.TrimSpace(c.Model) == "" || len(c.Model) > 256) {
+		return errors.New("enabled embeddings require a bounded nonempty model")
+	}
+	return nil
+}
+
 func (c SDE) Options() sde.Options {
 	return sde.Options{
 		ManifestURL: c.ManifestURL, Tables: c.Tables, RequestTimeout: c.RequestTimeout,
@@ -112,6 +169,11 @@ func Defaults() Config {
 		Glossaries: map[string]string{},
 		Database:   Database{URLEnv: "EVE_TRAN_DATABASE_URL", ConnectTimeout: 10 * time.Second},
 		Rerank:     Rerank{Timeout: 5 * time.Second, CandidateLimit: 40, TopN: 20},
+		Embedding: Embedding{
+			Dimensions: 1536, Timeout: 10 * time.Second, BatchSize: 32, MaxInputRunes: 4096,
+			Preprocessing: "translation-v1", IndexTimeout: 15 * time.Minute,
+			PollInterval: time.Minute, MaxBatches: 100,
+		},
 		SDE: SDE{
 			ManifestURL: "https://sde.evetech.net/tranquility/latest/",
 			Tables:      sde.DefaultTables(), PollInterval: time.Hour,
@@ -121,7 +183,7 @@ func Defaults() Config {
 		LLM: LLM{
 			Driver: "openai", AuthMode: "api_key", Timeout: 45 * time.Second,
 			MaxOutputTokens: 4096, MaxToolRounds: 3, MaxToolCalls: 6,
-			OutputStrategy: "native_json_schema",
+			OutputStrategy: "auto",
 		},
 	}
 }
@@ -157,7 +219,7 @@ func Load(path string) (Config, error) {
 			cfg.Glossaries[scope] = filepath.Join(filepath.Dir(path), name)
 		}
 	}
-	for _, secretPath := range []*string{&cfg.LLM.APIKeyFile, &cfg.Rerank.APIKeyFile} {
+	for _, secretPath := range []*string{&cfg.LLM.APIKeyFile, &cfg.Rerank.APIKeyFile, &cfg.Embedding.APIKeyFile} {
 		if *secretPath != "" && !filepath.IsAbs(*secretPath) {
 			*secretPath = filepath.Join(filepath.Dir(path), *secretPath)
 		}
@@ -210,6 +272,12 @@ func (c Config) Validate() error {
 	if c.SDE.Enabled && !c.Database.Enabled {
 		return errors.New("SDE synchronization requires the PostgreSQL database")
 	}
+	if err := c.Embedding.Validate(); err != nil {
+		return err
+	}
+	if c.Embedding.Enabled && !c.Database.Enabled {
+		return errors.New("embeddings require the PostgreSQL database")
+	}
 	return c.LLM.Validate()
 }
 
@@ -219,8 +287,10 @@ func (c LLM) Validate() error {
 	default:
 		return errors.New("llm.driver must be openai, openrouter, or anthropic")
 	}
-	if c.OutputStrategy != "native_json_schema" && c.OutputStrategy != "terminal_tool" {
-		return errors.New("llm.output_strategy must be native_json_schema or terminal_tool")
+	switch c.OutputStrategy {
+	case "", "auto", "native_json_schema", "terminal_tool", "prompt_json":
+	default:
+		return errors.New("llm.output_strategy must be auto, native_json_schema, terminal_tool, or prompt_json")
 	}
 	if c.Timeout <= 0 || c.Timeout > 5*time.Minute {
 		return errors.New("llm.timeout must be positive and at most 5m")

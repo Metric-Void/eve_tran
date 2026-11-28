@@ -164,8 +164,8 @@ type VectorQuery struct {
 }
 
 func validateVector(vector []float32) error {
-	if len(vector) == 0 || len(vector) > 2000 {
-		return errors.New("vector dimensions must be between 1 and 2000")
+	if len(vector) == 0 || len(vector) > 16000 {
+		return errors.New("vector dimensions must be between 1 and 16000")
 	}
 	var norm float64
 	for _, value := range vector {

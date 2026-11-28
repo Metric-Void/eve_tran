@@ -27,14 +27,16 @@ docker compose --profile live run --build --rm live
 
 This mounts `config.yaml` read-only and uses its OpenRouter model, endpoint, and
 output strategy. It runs the actual Gin/runtime/Eino path with the Compose test
-database. Limits:
+database and a small built-in public glossary (not private configured CSVs). Limits:
 
-* At most two generation requests, one per synthetic test message. A public,
-  unauthenticated model-capability metadata request runs first and is not billable.
+* At most two generation requests, one per synthetic test message. In auto mode,
+  a public unauthenticated capability request runs during preparation and is not billable.
 * At most 512 output tokens per request; the model's reasoning tokens may share
   that budget depending on the provider.
-* Zero terminology tool rounds, no rerank calls, no alternative models/output
-  strategies, and no network retries.
+* Zero terminology tool rounds, no rerank calls, no alternative models, and no
+  network retries. Output strategy is resolved from capabilities before generation.
+* SDE synchronization and embedding indexing are disabled in the smoke's temporary
+  configuration; it uses an isolated test schema, never the application's database.
 * Reasoning is explicitly disabled for the smoke so it cannot consume the small
   token budget before the final structured translation.
 * A failed first case stops the test; it does not keep spending to find a model
@@ -45,9 +47,9 @@ for already-target-language prose. Provider refusals, capability mismatches,
 rate limits, or credit exhaustion are reported as failures, not silently bypassed.
 These are smoke checks, not a quality benchmark or an exact monetary-cost cap.
 
-When metadata says the configured output strategy is unsupported, the harness
-stops before generation. To deliberately test the same model's tool-based output
-instead (not an automatic fallback), run:
+Normally omit `llm.output_strategy`: OpenRouter auto mode selects native schema,
+final-tool submission, or locally validated JSON as capabilities allow. For an
+advanced explicit override (without changing models), run:
 
 ```sh
 docker compose --profile live run --build --rm \
@@ -57,6 +59,12 @@ docker compose --profile live run --build --rm \
 Add `-e EVE_TRAN_LIVE_MAX_CASES=1` for a single translation-only check. Diagnostics
 report finish reasons, known tool names, and output-token counts, never model
 content or tool arguments.
+To select only exact-input passthrough, use
+`-e EVE_TRAN_LIVE_CASE=unchanged_target_language`; `translated` selects only the
+translation case.
+Add `-e EVE_TRAN_LIVE_SHOW_OUTPUT=1` to print exact input, validated output,
+raw final content/tool arguments, and terminology assertions for these fixed public fixtures. This does not expose
+credentials, private glossary data, or raw provider bodies.
 
 Normal application configuration expects `llm.api_key_env` to be an environment
 variable **name**, e.g. `OPENROUTER_API_KEY`. Alternatively use `api_key_file` with
@@ -109,13 +117,16 @@ not world-readable tokens.
 `config.yaml`, `.env`, private glossaries, and secret files are excluded from the
 image build context. Provider environment variables explicitly supported by the
 Compose package are `OPENROUTER_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
-and `RERANK_API_KEY`; use credential files or extend the Compose environment for
+`RERANK_API_KEY`, and `EMBEDDING_API_KEY`; use credential files or extend the Compose environment for
 custom variable names.
 
-Database configuration changes require restart; provider/glossary/rerank changes
+Database configuration changes require restart; provider/glossary/rerank/embedding changes
 can reload. Migrations run at startup under a database advisory lock. Initial
 installation requires permission to create the `vector` extension and tables;
 production role separation is still a hardening milestone.
+
+See [structured output](structured-output.md) for optional capability hints for
+endpoints without metadata, including native-schema-only or plain tool-less models.
 
 ## Optional reranking
 
@@ -155,7 +166,7 @@ filesystem: tables are streamed into transactional PostgreSQL staging, not local
 Source IDs/relations are transient inputs for human-readable context; only flattened
 translation documents and synchronization metadata are retained.
 
-Readiness requires a configured provider, a reachable database, and—when enabled—
+With embeddings disabled, readiness requires a configured provider, a reachable database, and—when enabled—
 an initial SDE dataset. During bootstrap `/readyz` returns 503 `sde_unavailable`;
 translations can use glossary data but carry `sde_grounding_unavailable`. Once
 loaded, readiness reports `sde_database` and new requests omit that warning.
@@ -180,13 +191,112 @@ It uses a temporary test schema, downloads selected public tables, checks offici
 multilingual candidates and cache reuse, then removes that schema. It does not
 load provider configuration or make model/embedding requests.
 
+## Optional embeddings and hybrid retrieval
+
+```yaml
+embedding:
+  enabled: true
+  endpoint: https://embedding.example/v1/embeddings
+  model: multilingual-embedding-model
+  api_key_env: EMBEDDING_API_KEY
+  dimensions: 1536
+  send_dimensions: false
+  document_prefix: ""
+  query_prefix: ""
+```
+
+Use the full OpenAI-compatible embeddings URL, not the chat completion endpoint.
+This provider/model/credential is independent of chat and rerank. A chat model
+or Anthropic chat endpoint is not an embedding model. Self-hosted embeddings may
+omit credentials. Configure `send_dimensions: true` only if the endpoint supports
+the `dimensions` parameter; response lengths must always match `dimensions`
+(1–16000 for exact pgvector scans). Models requiring `passage: ` / `query: ` prefixes can configure them
+separately. See all budgets in `config.example.yaml`.
+
+Verified Qwen3 Embedding 8B/OpenRouter settings (small live smoke, 2026-11-28):
+
+```yaml
+embedding:
+  enabled: true
+  endpoint: https://openrouter.ai/api/v1/embeddings
+  model: qwen/qwen3-embedding-8b
+  api_key_env: OPENROUTER_API_KEY
+  dimensions: 4096
+  send_dimensions: false
+  timeout: 30s
+  document_prefix: ""
+  query_prefix: "Instruct: Retrieve terminology entries matching the meaning and context of the query.\nQuery: "
+```
+
+Qwen's native size is 4096. Keep the expected size at 4096 and omit the optional
+`dimensions` parameter for native output. A response-size mismatch logs a warning
+with configured/returned counts and rejects the vectors, never silently resizing
+them. Explicit reduction remains available only when deliberately requested and
+supported by the provider.
+The earlier reduced-size probe took about 20 seconds; the later native-size
+probe took 1.48 seconds. Keep a timeout that tolerates route variation. The old
+application 2000-dimension cap was removed via a migration: pgvector's ANN
+`vector` index limit is separate from its larger exact-scan storage limit.
+For standalone app
+startup, supply PostgreSQL configuration/a URL; Compose supplies its URL even if
+`database.enabled` is false in the file.
+
+For a one-request embedding check without starting PostgreSQL or any corpus
+indexer, run on the host:
+
+```sh
+EVE_TRAN_LIVE_EMBEDDING_CONFIG="$PWD/config.yaml" \
+  go test -v -count=1 -run '^TestConfiguredEmbedding$' -timeout 45s ./internal/livetest
+```
+
+This loads the optional adjacent `.env`, sends six short public synthetic inputs
+in one batch, checks dimensions/unit norms and three semantic matches, and prints
+only scores and provider-reported usage/cost. It does not call the chat model.
+Normal tests skip it.
+
+**Enabling embeddings can incur significant costs and transmits private glossary
+content to that provider.** Bootstrap covers the selected SDE corpus (currently
+about 40,000 documents) and every configured merged glossary scope, not just the
+first request's scope. Batches and cache reuse are scope-isolated; shared content
+may therefore be embedded again for each user's merged view. Review provider
+retention and billing before enabling. Embeddings were initially left disabled;
+the later user-authorized model smoke did not start full-corpus indexing.
+
+Document input is deterministic, rune-capped text. Each request contains at most
+`batch_size` inputs; each indexing pass is limited by `max_batches` and
+`index_timeout`. These are **per-pass bounds, not a lifetime spending cap**.
+Incomplete/busy indexing rechecks within five seconds; failed indexing retries
+on `poll_interval` (default one minute). Each successful batch is cached and reused
+after restart. An interrupted HTTP request can have been billed even without a
+committed response; exactly-once provider billing is not guaranteed.
+
+The initial complete index is required by both `/readyz` and `/v1/translate`;
+otherwise they return 503 `embedding_unavailable` (or `sde_unavailable` before
+initial SDE download on readiness). Modes are `hybrid_sde_database` or
+`hybrid_glossary_database`. Readiness makes no model/embedding requests itself.
+Every upfront or tool search embeds its query, fuses authorized lexical/vector
+candidates, then optionally reranks them. Query failures are explicit, never
+silent lexical fallbacks.
+
+SIGHUP can change embedding settings. Model/dimensions/preprocessing/endpoint or
+prefix changes create a new profile; only matching profile/scope/content hashes
+are reused. Do not change model weights behind the same model identifier without
+changing its identifier or endpoint to invalidate old vectors. During subsequent
+SDE updates, the old complete SDE/index pair remains available until new vectors
+are ready. Glossary/profile changes without a compatible manifest temporarily
+block requests rather than mixing generations.
+
 ## Current limits
 
 The database materializes glossary and optional SDE translation generations and
-supports lexical/vector queries. Integration tests use synthetic embeddings.
-Production query embedding generation and translation-quality evaluation remain
-pending. With SDE disabled, readiness reports `glossary_database` or
-`glossary_only`, and translations retain the SDE-unavailable warning.
+supports lexical/vector queries. Integration tests use deterministic local HTTP
+embedding fixtures. Small Qwen/OpenRouter live smokes verified reduced and native
+4096 dimensions and semantic matches, not full-corpus retrieval quality. Nemotron
+failed the terminology smoke; the replacement Qwen3.8 Flash passed the two public
+translation/passthrough cases, not a broad quality benchmark. Semantic cosine ranking is exact over authorized
+vectors, not yet ANN-tuned. With both SDE and embeddings disabled, readiness
+reports `glossary_database` or `glossary_only`; translations without SDE data
+retain the SDE-unavailable warning.
 
 Do not use `docker compose down -v` as a test-cleanup command: it would also delete
 the application's persistent volume. Stop only test services when finished:

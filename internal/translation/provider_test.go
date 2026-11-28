@@ -64,6 +64,10 @@ func TestEinoAutomaticRetrievalAndTool(t *testing.T) {
 	if !strings.Contains(cm.inputs[0][1].Content, "ship") {
 		t.Fatal("automatic retrieval not supplied before first generation")
 	}
+	if !strings.Contains(cm.inputs[0][0].Content, "Chinese (zh)") ||
+		!strings.Contains(cm.inputs[0][1].Content, `"source_text":"Raven"`) {
+		t.Fatal("trusted target instruction/source-text distinction missing")
+	}
 	if len(cm.inputs) != 2 || cm.inputs[1][3].Role != schema.Tool ||
 		cm.inputs[1][3].ToolCallID != "lookup1" || !strings.Contains(cm.inputs[1][3].Content, "乌鸦级") {
 		t.Fatal("tool result not delivered to model")
@@ -94,6 +98,33 @@ func TestScopedRetrieverUsedForBothAutomaticAndToolPaths(t *testing.T) {
 	if !strings.Contains(cm.inputs[0][1].Content, "开cyno") ||
 		!strings.Contains(cm.inputs[1][3].Content, "informal activation") {
 		t.Fatal("slang/context was omitted from automatic or tool grounding")
+	}
+}
+
+func TestProtectedContentFailureUsesBoundedOutputRepair(t *testing.T) {
+	for _, strategy := range []string{"native_json_schema", "terminal_tool"} {
+		t.Run(strategy, func(t *testing.T) {
+			messages := []*schema.Message{}
+			for _, raw := range []string{
+				`{"text":"转移13艘舰船。","action":"translated","detected_languages":["en"]}`,
+				`{"text":"转移12艘舰船。","action":"translated","detected_languages":["en"]}`,
+			} {
+				message := &schema.Message{Role: schema.Assistant, Content: raw}
+				if strategy == "terminal_tool" {
+					message.Content = ""
+					message.ToolCalls = []schema.ToolCall{{ID: "final", Type: "function", Function: schema.FunctionCall{Name: "submit_translation", Arguments: raw}}}
+				}
+				messages = append(messages, message)
+			}
+			cm := &fakeModel{responses: messages}
+			cfg := config.Defaults().LLM
+			cfg.OutputStrategy, cfg.OutputRepairAttempts, cfg.MaxToolRounds = strategy, 1, 0
+			provider := &Eino{model: cm, settings: cfg}
+			result, err := provider.Translate(context.Background(), Request{Text: "Move 12 ships.", TargetLanguage: "zh"}, nil)
+			if err != nil || result.Text != "转移12艘舰船。" || len(cm.inputs) != 2 {
+				t.Fatalf("protected repair: %#v %v", result, err)
+			}
+		})
 	}
 }
 

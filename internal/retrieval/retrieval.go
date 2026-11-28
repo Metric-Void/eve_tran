@@ -56,6 +56,42 @@ func Memory(terms []glossary.Term) Searcher {
 	})
 }
 
+// Fuse combines lexical/dense ranks without merging distinct senses. Exact
+// surface matches remain candidates with a large boost, not substitutions.
+func Fuse(query string, limit int, lists ...[]glossary.Term) []glossary.Term {
+	key := func(term glossary.Term) string {
+		if term.Source == "sde" {
+			return "sde\x00" + term.ID
+		}
+		return "glossary\x00" + term.ID
+	}
+	docs, scores := map[string]glossary.Term{}, map[string]float64{}
+	for _, list := range lists {
+		seen := map[string]bool{}
+		for rank, term := range list {
+			k := key(term)
+			if !seen[k] {
+				docs[k], seen[k] = term, true
+				scores[k] += 1 / float64(60+rank)
+			}
+		}
+	}
+	all := make([]glossary.Term, 0, len(docs))
+	for _, term := range docs {
+		all = append(all, term)
+	}
+	for _, term := range glossary.Search(all, query, len(all)) {
+		scores[key(term)] += 1
+	}
+	sort.Slice(all, func(i, j int) bool {
+		if scores[key(all[i])] == scores[key(all[j])] {
+			return key(all[i]) < key(all[j])
+		}
+		return scores[key(all[i])] > scores[key(all[j])]
+	})
+	return all[:min(max(limit, 0), len(all))]
+}
+
 // Tokens combines ordinary words with CJK unigrams/bigrams. It is a bounded
 // lexical candidate generator, not a complete language-specific segmenter.
 func Tokens(text string) []string {

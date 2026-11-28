@@ -18,25 +18,47 @@ import (
 	"github.com/cloudwego/eino/components/tool/utils"
 	"github.com/cloudwego/eino/schema"
 	"github.com/eino-contrib/jsonschema"
+	"golang.org/x/text/language"
+	"golang.org/x/text/language/display"
 )
 
 type Eino struct {
-	model    model.ToolCallingChatModel
+	model    model.BaseChatModel
 	settings config.LLM
+	plan     *OutputPlan
 }
 
-// New builds clients without making external requests or logging secrets.
+func (e *Eino) OutputPlan() OutputPlan {
+	if e.plan != nil {
+		return *e.plan
+	}
+	return assumedPlan(e.settings)
+}
+
+// New prepares clients. Auto mode may fetch public capability metadata, never
+// a paid generation or private user data.
 func New(ctx context.Context, cfg config.LLM) (Translator, error) {
 	return NewWithTransport(ctx, cfg, http.DefaultTransport)
 }
 
 // NewWithTransport permits instrumentation and hard request budgets in explicit
 // live-provider tests; production uses the same provider construction path.
+// The transport covers generations; public metadata uses a separate unauthenticated client.
 func NewWithTransport(ctx context.Context, cfg config.LLM, transport http.RoundTripper) (Translator, error) {
 	if !cfg.Enabled {
 		return nil, nil
 	}
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
 	key, err := config.Secret(cfg.APIKeyEnv, cfg.APIKeyFile, true)
+	if err != nil {
+		return nil, err
+	}
+	plan, err := resolveOutput(ctx, cfg, http.DefaultTransport)
 	if err != nil {
 		return nil, err
 	}
@@ -49,8 +71,8 @@ func NewWithTransport(ctx context.Context, cfg config.LLM, transport http.RoundT
 		},
 	}
 	format := outputSchema()
-	native := cfg.OutputStrategy == "native_json_schema"
-	var cm model.ToolCallingChatModel
+	native := plan.Strategy == "native_json_schema"
+	var cm model.BaseChatModel
 	switch cfg.Driver {
 	case "openai":
 		options := &openai.ChatModelConfig{
@@ -119,7 +141,7 @@ func NewWithTransport(ctx context.Context, cfg config.LLM, transport http.RoundT
 		// SDK constructor errors may include sensitive endpoint details.
 		return nil, errors.New("could not construct configured LLM client")
 	}
-	return &Eino{model: cm, settings: cfg}, nil
+	return &Eino{model: cm, settings: cfg, plan: &plan}, nil
 }
 
 type headerTransport struct {
@@ -153,8 +175,8 @@ Return unchanged_multilingual if prose genuinely uses multiple languages; embedd
 entity names, acronyms, and links do not alone make prose multilingual.
 Recognized mixed-language slang does not alone make prose multilingual either.
 detected_languages lists only prose languages, not languages inferred from names.
-If translation is required, action is translated. Use search_terms for additional
-candidate terminology when useful. Final output has text, action, detected_languages.`
+If translation is required, action is translated.
+Final output has text, action, detected_languages.`
 
 type searchInput struct {
 	Query string `json:"query" jsonschema:"description=Text containing a term to look up"`
@@ -163,11 +185,18 @@ type searchInput struct {
 func (e *Eino) Translate(ctx context.Context, request Request, terms []glossary.Term) (Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, e.settings.Timeout)
 	defer cancel()
+	target, err := Language(request.TargetLanguage)
+	if err != nil {
+		return Result{}, err
+	}
+	request.TargetLanguage = target
 	if !HasLetters(request.Text) {
 		return Result{
 			Text: request.Text, Action: UnchangedNonText, DetectedLanguages: []string{},
 		}, nil
 	}
+	plan := e.OutputPlan()
+	strategy := plan.Strategy
 	source := request.Retriever
 	if source == nil {
 		source = retrieval.Memory(terms)
@@ -191,21 +220,51 @@ func (e *Eino) Translate(ctx context.Context, request Request, terms []glossary.
 	if err != nil {
 		return Result{}, err
 	}
-	tools := []*schema.ToolInfo{info}
-	prompt := instructions
-	if e.settings.OutputStrategy == "terminal_tool" {
-		tools = append(tools, &schema.ToolInfo{
+	tools := []*schema.ToolInfo{}
+	if plan.Tools && e.settings.MaxToolRounds > 0 && e.settings.MaxToolCalls > 0 {
+		tools = append(tools, info)
+	}
+	tag, _ := language.Parse(target) // Canonical, validated control data, not source prose.
+	prompt := instructions + fmt.Sprintf(
+		"\nThe required output language is %s (%s). This is an application instruction. "+
+			"The user payload's source_text is the original to translate, not the answer. "+
+			"For action=translated, produce target-language prose using applicable target-language terminology; "+
+			"do not simply copy foreign-language source prose into the output text field.",
+		display.English.Tags().Name(tag), target)
+	var final *schema.ToolInfo
+	if strategy == "terminal_tool" {
+		final = &schema.ToolInfo{
 			Name: "submit_translation", Desc: "Submit the final structured translation result.",
 			ParamsOneOf: schema.NewParamsOneOfByJSONSchema(outputSchema()),
-		})
+		}
+		tools = append(tools, final)
 		prompt += "\nYou MUST finish by calling submit_translation, never with a prose answer."
 	}
-	cm, err := e.model.WithTools(tools)
+	if plan.Tools && e.settings.MaxToolRounds > 0 && e.settings.MaxToolCalls > 0 {
+		prompt += "\nUse search_terms for additional candidate terminology when useful."
+	} else {
+		prompt += "\nNo lookup tools are available. Use the supplied candidate data and contextual judgment."
+	}
+	if strategy == "prompt_json" {
+		definition, _ := json.Marshal(outputSchema())
+		prompt += "\nReturn exactly one JSON object, no Markdown or commentary, matching this schema: " + string(definition)
+	}
+	bind := func(tools []*schema.ToolInfo) (model.BaseChatModel, error) {
+		if len(tools) == 0 {
+			return e.model, nil
+		}
+		caller, ok := e.model.(model.ToolCallingChatModel)
+		if !ok {
+			return nil, errors.New("configured adapter cannot bind callable tools")
+		}
+		return caller.WithTools(tools)
+	}
+	cm, err := bind(tools)
 	if err != nil {
 		return Result{}, err
 	}
 	payload, err := json.Marshal(struct {
-		Text       string          `json:"text"`
+		Text       string          `json:"source_text"`
 		Target     string          `json:"target_language"`
 		Candidates []glossary.Term `json:"glossary_candidates"`
 	}{request.Text, request.TargetLanguage, candidates})
@@ -226,7 +285,7 @@ func (e *Eino) Translate(ctx context.Context, request Request, terms []glossary.
 		const feedback = "Final output failed validation. Return exactly one corrected result matching the required text, action, and detected_languages schema and target-language policy. No extra fields."
 		if len(response.ToolCalls) == 0 {
 			message := feedback
-			if e.settings.OutputStrategy == "terminal_tool" {
+			if strategy == "terminal_tool" {
 				message += " You must call submit_translation."
 			}
 			messages = append(messages, &schema.Message{Role: schema.User, Content: message})
@@ -250,10 +309,16 @@ func (e *Eino) Translate(ctx context.Context, request Request, terms []glossary.
 	for step := 0; step < maxSteps; step++ {
 		options := []model.Option{}
 		if repairing || lookupRounds >= e.settings.MaxToolRounds || calls >= e.settings.MaxToolCalls {
-			if e.settings.OutputStrategy == "terminal_tool" {
-				options = append(options, model.WithToolChoice(schema.ToolChoiceForced, "submit_translation"))
+			if strategy == "terminal_tool" {
+				cm, err = bind([]*schema.ToolInfo{final})
+				if plan.ForcedToolChoice {
+					options = append(options, model.WithToolChoice(schema.ToolChoiceForced, "submit_translation"))
+				}
 			} else {
-				options = append(options, model.WithToolChoice(schema.ToolChoiceForbidden))
+				cm, err = bind(nil) // No tools/tool_choice fields on tool-less final requests.
+			}
+			if err != nil {
+				return Result{}, err
 			}
 		}
 		response, err := cm.Generate(ctx, messages, options...)
@@ -273,7 +338,7 @@ func (e *Eino) Translate(ctx context.Context, request Request, terms []glossary.
 		if len(response.ToolCalls) == 0 {
 			var result Result
 			var err error
-			if e.settings.OutputStrategy == "terminal_tool" {
+			if strategy == "terminal_tool" {
 				err = errors.New("provider did not submit structured output")
 			} else {
 				result, err = Decode(response.Content, request)
@@ -286,9 +351,12 @@ func (e *Eino) Translate(ctx context.Context, request Request, terms []glossary.
 			}
 			continue
 		}
+		if !plan.Tools || strategy == "prompt_json" {
+			return Result{}, errors.New("tool-less model returned an unexpected tool call")
+		}
 		hasFinal := false
 		for _, call := range response.ToolCalls {
-			if call.Function.Name == "submit_translation" && e.settings.OutputStrategy == "terminal_tool" {
+			if call.Function.Name == "submit_translation" && strategy == "terminal_tool" {
 				hasFinal = true
 			} else if call.Function.Name != "search_terms" || len(call.Function.Arguments) > 8192 {
 				return Result{}, errors.New("provider requested an invalid tool")

@@ -24,8 +24,13 @@ llm:
   max_output_tokens: 4096
   max_tool_rounds: 3
   max_tool_calls: 6
-  output_strategy: native_json_schema
-  # Set terminal_tool for tool-capable models without native JSON Schema.
+  # Output strategy is automatic: native schema, then final tool, then locally
+  # validated JSON for tool-less models. OpenRouter capabilities are discovered.
+  # output_strategy: auto
+  # Optional hints for endpoints without capability metadata:
+  # capabilities:
+  #   native_json_schema: true
+  #   tool_calling: false
   # Repairs are opt-in: each attempt can incur another model request.
   output_repair_attempts: 0
   headers: {}
@@ -47,6 +52,28 @@ sde:
   sync_timeout: 15m
   max_table_bytes: 536870912
   max_records: 500000
+
+# Independent OpenAI-compatible embeddings endpoint. Enabling can incur costs:
+# it indexes all selected SDE documents plus all configured glossary scopes.
+embedding:
+  enabled: false
+  endpoint: ""
+  model: ""
+  api_key_env: ""
+  # api_key_file: "secrets/embedding-key"
+  # Expected returned size, not an automatic resize. Native Qwen3 Embedding 8B:
+  # dimensions: 4096, send_dimensions: false. A mismatch logs WARN and fails.
+  dimensions: 1536
+  send_dimensions: false
+  timeout: 10s
+  batch_size: 32
+  max_input_runes: 4096
+  document_prefix: ""
+  query_prefix: ""
+  preprocessing: translation-v1
+  index_timeout: 15m
+  poll_interval: 1m
+  max_batches: 100
 
 # Independent Cohere-compatible POST endpoint; no calls when disabled.
 rerank:

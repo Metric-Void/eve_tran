@@ -12,7 +12,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -25,6 +24,7 @@ import (
 	"eve-tran/internal/config"
 	"eve-tran/internal/httpapi"
 	appruntime "eve-tran/internal/runtime"
+	"eve-tran/internal/sdetest"
 	"eve-tran/internal/translation"
 
 	"github.com/google/uuid"
@@ -32,17 +32,20 @@ import (
 )
 
 type budgetTransport struct {
-	mu        sync.Mutex
-	requests  int
-	statuses  []int
-	remaining int
-	summaries []responseSummary
+	mu         sync.Mutex
+	requests   int
+	statuses   []int
+	remaining  int
+	summaries  []responseSummary
+	showOutput bool
 }
 
 type responseSummary struct {
-	FinishReasons []string
-	ToolNames     []string
-	OutputTokens  int
+	FinishReasons  []string
+	ToolNames      []string
+	OutputTokens   int
+	Content        string
+	FinalArguments []string
 }
 
 func (b *budgetTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -70,9 +73,11 @@ func (b *budgetTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 				Choices []struct {
 					Finish  string `json:"finish_reason"`
 					Message struct {
-						Tools []struct {
+						Content string `json:"content"`
+						Tools   []struct {
 							Function struct {
-								Name string `json:"name"`
+								Name      string `json:"name"`
+								Arguments string `json:"arguments"`
 							} `json:"function"`
 						} `json:"tool_calls"`
 					} `json:"message"`
@@ -84,11 +89,17 @@ func (b *budgetTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 			if json.Unmarshal(data, &metadata) == nil {
 				summary := responseSummary{OutputTokens: metadata.Usage.Tokens}
 				for _, choice := range metadata.Choices {
+					if b.showOutput {
+						summary.Content = boundedPublicReply(choice.Message.Content)
+					}
 					summary.FinishReasons = append(summary.FinishReasons, choice.Finish)
 					for _, call := range choice.Message.Tools {
 						// Only report known tool names, never arbitrary model-generated text.
 						if call.Function.Name == "submit_translation" || call.Function.Name == "search_terms" {
 							summary.ToolNames = append(summary.ToolNames, call.Function.Name)
+						}
+						if b.showOutput && call.Function.Name == "submit_translation" {
+							summary.FinalArguments = append(summary.FinalArguments, boundedPublicReply(call.Function.Arguments))
 						}
 					}
 				}
@@ -99,6 +110,11 @@ func (b *budgetTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 	}
 	return response, err
+}
+
+func boundedPublicReply(value string) string {
+	runes := []rune(value)
+	return string(runes[:min(len(runes), 4096)])
 }
 
 func TestConfiguredOpenRouter(t *testing.T) {
@@ -136,7 +152,7 @@ func TestConfiguredOpenRouter(t *testing.T) {
 	}
 	if strategy := os.Getenv("EVE_TRAN_LIVE_OUTPUT_STRATEGY"); strategy != "" {
 		cfg.LLM.OutputStrategy = strategy
-		t.Log("using an explicit live-test output-strategy override; no automatic fallback is enabled")
+		t.Log("using an explicit live-test output-strategy override")
 	}
 	maxCases := 2
 	if value := os.Getenv("EVE_TRAN_LIVE_MAX_CASES"); value != "" {
@@ -164,15 +180,28 @@ func TestConfiguredOpenRouter(t *testing.T) {
 	cfg.LLM.MaxOutputTokens = min(cfg.LLM.MaxOutputTokens, 512)
 	cfg.LLM.MaxToolRounds, cfg.LLM.MaxToolCalls = 0, 0
 	cfg.LLM.OutputRepairAttempts = 0
-	cfg.Rerank.Enabled = false // Never spend on a second provider during chat smoke.
+	cfg.Rerank.Enabled = false    // Never spend on a second provider during chat smoke.
+	cfg.Embedding.Enabled = false // Never start corpus indexing from a chat smoke.
+	cfg.SDE.Enabled = false
+	t.Setenv("EVE_TRAN_DATABASE_URL", "") // Prevent a host URL overriding the isolated test URL.
+	// Keep all provider-visible data public and reproducible, including when
+	// explicit diagnostics print the observed translation for these fixed cases.
+	fixturePath := filepath.Join(t.TempDir(), "public-glossary.csv")
+	const publicGlossary = "id,en,zh,slang,context\n" +
+		"raven_ship,Raven,乌鸦级,乌鸦,Caldari battleship not the bird. Use shortened Chinese slang only in informal fleet chat.\n" +
+		"jita,Jita,吉他,,Solar system not a musical instrument\n"
+	if err := os.WriteFile(fixturePath, []byte(publicGlossary), 0600); err != nil {
+		t.Fatal("could not prepare public live-test glossary")
+	}
+	cfg.Glossaries = map[string]string{"shared": fixturePath}
 	cfg.Database.Enabled, cfg.Database.URLEnv = true, "EVE_TRAN_TEST_DATABASE_URL"
+	t.Setenv("EVE_TRAN_TEST_DATABASE_URL", sdetest.DatabaseURL(t))
 	clientKey := uuid.NewString()
 	hash := sha256.Sum256([]byte(clientKey))
 	cfg.APIKeys = []config.APIKey{{ID: "live-smoke", Scope: "shared", SHA256: hex.EncodeToString(hash[:])}}
 	if err := cfg.Validate(); err != nil {
 		t.Fatal("live configuration is invalid after applying safety budgets")
 	}
-	checkCapabilities(t, cfg.LLM)
 	sanitized, err := yaml.Marshal(cfg)
 	if err != nil {
 		t.Fatal("could not prepare live configuration")
@@ -183,9 +212,15 @@ func TestConfiguredOpenRouter(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	budget := &budgetTransport{}
+	budget := &budgetTransport{showOutput: os.Getenv("EVE_TRAN_LIVE_SHOW_OUTPUT") == "1"}
 	store, err := appruntime.New(ctx, copyPath, func(ctx context.Context, settings config.LLM) (translation.Translator, error) {
-		return translation.NewWithTransport(ctx, settings, budget)
+		provider, err := translation.NewWithTransport(ctx, settings, budget)
+		if resolved, ok := provider.(interface{ OutputPlan() translation.OutputPlan }); ok {
+			plan := resolved.OutputPlan()
+			t.Logf("resolved output=%s tools=%t forced_final_tool=%t public_metadata=%t",
+				plan.Strategy, plan.Tools, plan.ForcedToolChoice, plan.FromMetadata)
+		}
+		return provider, err
 	})
 	if err != nil {
 		t.Fatal("could not prepare runtime and Compose database for live testing")
@@ -201,7 +236,20 @@ func TestConfiguredOpenRouter(t *testing.T) {
 		{"Move the Raven to Jita.", "zh", translation.Translated},
 		{"  我们已经准备好了。\n", "zh", translation.UnchangedTarget},
 	}
-	for _, test := range tests[:maxCases] {
+	if selected := os.Getenv("EVE_TRAN_LIVE_CASE"); selected != "" {
+		found := false
+		for _, test := range tests {
+			if test.action == selected {
+				tests = []struct{ text, target, action string }{test}
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatal("live case must be translated or unchanged_target_language")
+		}
+	}
+	for _, test := range tests[:min(maxCases, len(tests))] {
 		budget.mu.Lock()
 		budget.remaining = 1 // A failed SDK attempt cannot retry over the network.
 		budget.mu.Unlock()
@@ -211,6 +259,15 @@ func TestConfiguredOpenRouter(t *testing.T) {
 		request.Header.Set("Content-Type", "application/json")
 		response := httptest.NewRecorder()
 		router.ServeHTTP(response, request)
+		if budget.showOutput {
+			budget.mu.Lock()
+			if len(budget.summaries) > 0 {
+				last := budget.summaries[len(budget.summaries)-1]
+				t.Logf("public fixture raw model reply: content=%q final_tool_arguments=%q finish=%v output_tokens=%d",
+					last.Content, last.FinalArguments, last.FinishReasons, last.OutputTokens)
+			}
+			budget.mu.Unlock()
+		}
 		if response.Code != 200 {
 			t.Fatalf("live API returned HTTP %d; provider statuses=%v metadata=%+v; stopping without fallback or further checks",
 				response.Code, budget.statuses, budget.summaries)
@@ -218,6 +275,14 @@ func TestConfiguredOpenRouter(t *testing.T) {
 		var result api.TranslationResponse
 		if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil || string(result.Action) != test.action {
 			t.Fatal("live result failed action/schema checks; stopping without additional requests")
+		}
+		if os.Getenv("EVE_TRAN_LIVE_SHOW_OUTPUT") == "1" {
+			t.Logf("public fixture: input=%q target=%s expected_action=%s observed_action=%s observed_text=%q",
+				test.text, test.target, test.action, result.Action, result.Text)
+			if test.action == translation.Translated {
+				t.Logf("terminology assertions: contains_乌鸦=%t contains_吉他=%t text_changed=%t",
+					strings.Contains(result.Text, "乌鸦"), strings.Contains(result.Text, "吉他"), result.Text != test.text)
+			}
 		}
 		if test.action == translation.UnchangedTarget && result.Text != test.text {
 			t.Fatal("live passthrough did not preserve the exact original input")
@@ -229,48 +294,4 @@ func TestConfiguredOpenRouter(t *testing.T) {
 		t.Logf("passed %s", test.action)
 	}
 	t.Logf("live provider requests=%d (hard limit 2, maximum 512 output tokens each)", budget.requests)
-}
-
-func checkCapabilities(t *testing.T, cfg config.LLM) {
-	t.Helper()
-	base := cfg.BaseURL
-	if base == "" {
-		base = "https://openrouter.ai/api/v1"
-	}
-	u, err := url.Parse(base)
-	if err != nil || u.Hostname() != "openrouter.ai" {
-		t.Log("custom OpenRouter-compatible endpoint: public metadata preflight is unavailable")
-		return
-	}
-	// Public model metadata is not a generation request and carries no credentials.
-	client := &http.Client{Timeout: 10 * time.Second}
-	response, err := client.Get(strings.TrimRight(base, "/") + "/models/" + cfg.Model + "/endpoints")
-	if err != nil {
-		t.Fatal("OpenRouter metadata preflight failed; no generation requests attempted")
-	}
-	defer response.Body.Close()
-	if response.StatusCode != 200 {
-		t.Fatal("configured model metadata is unavailable; no generation requests attempted")
-	}
-	var metadata struct {
-		Data struct {
-			Endpoints []struct {
-				Parameters []string `json:"supported_parameters"`
-			} `json:"endpoints"`
-		} `json:"data"`
-	}
-	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&metadata); err != nil {
-		t.Fatal("invalid model metadata; no generation requests attempted")
-	}
-	for _, endpoint := range metadata.Data.Endpoints {
-		params := map[string]bool{}
-		for _, param := range endpoint.Parameters {
-			params[param] = true
-		}
-		if params["tools"] && params["tool_choice"] &&
-			(cfg.OutputStrategy == "terminal_tool" || params["structured_outputs"] || params["response_format"]) {
-			return
-		}
-	}
-	t.Fatal("configured model does not advertise the selected tools/output combination; no generation requests attempted (an explicit terminal_tool override may be tested separately)")
 }

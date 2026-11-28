@@ -1,0 +1,215 @@
+// Package embedding supplies a bounded Eino Embedder for OpenAI-compatible APIs.
+package embedding
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"math"
+	"net/http"
+	"sort"
+	"strings"
+	"unicode/utf8"
+
+	"eve-tran/internal/config"
+	"eve-tran/internal/glossary"
+
+	eino "github.com/cloudwego/eino/components/embedding"
+)
+
+type Profile struct {
+	ID, Model, Preprocessing string
+	Dimensions               int
+}
+
+type Client struct {
+	cfg     config.Embedding
+	http    *http.Client
+	key     string
+	profile Profile
+}
+
+var _ eino.Embedder = (*Client)(nil)
+
+func New(cfg config.Embedding) (*Client, error) {
+	return NewWithTransport(cfg, nil)
+}
+
+// NewWithTransport supports bounded diagnostics without changing global HTTP state.
+func NewWithTransport(cfg config.Embedding, transport http.RoundTripper) (*Client, error) {
+	if !cfg.Enabled {
+		return nil, nil
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	key, err := config.Secret(cfg.APIKeyEnv, cfg.APIKeyFile, false)
+	if err != nil {
+		return nil, err
+	}
+	// Include all vector-space/preprocessing choices, not operational budgets or
+	// secrets. To invalidate a model changed in-place, change its model identifier.
+	data, _ := json.Marshal([]any{cfg.Endpoint, cfg.Model, cfg.Dimensions, cfg.SendDimensions,
+		cfg.Preprocessing, cfg.MaxInputRunes, cfg.DocumentPrefix, cfg.QueryPrefix})
+	hash := sha256.Sum256(data)
+	return &Client{
+		cfg: cfg, key: key,
+		profile: Profile{hex.EncodeToString(hash[:]), cfg.Model, cfg.Preprocessing, cfg.Dimensions},
+		http: &http.Client{Timeout: cfg.Timeout, Transport: transport,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+	}, nil
+}
+
+func (c *Client) Profile() Profile { return c.profile }
+func (c *Client) BatchSize() int   { return c.cfg.BatchSize }
+
+func (c *Client) text(prefix, value string) string {
+	runes := []rune(prefix + value)
+	return string(runes[:min(len(runes), c.cfg.MaxInputRunes)])
+}
+
+// DocumentText deliberately excludes game/concept IDs. Language labels, sparse
+// names, slang, and sense context are deterministic across map iteration orders.
+func (c *Client) DocumentText(term glossary.Term) string {
+	languages := make([]string, 0, len(term.Names))
+	for lang := range term.Names {
+		languages = append(languages, lang)
+	}
+	sort.Strings(languages)
+	var parts []string
+	for _, lang := range languages {
+		parts = append(parts, lang+": "+term.Names[lang])
+	}
+	if term.Slang != "" {
+		parts = append(parts, "Slang: "+term.Slang)
+	}
+	parts = append(parts, "Context: "+term.Context)
+	return c.text(c.cfg.DocumentPrefix, strings.Join(parts, "\n"))
+}
+
+func (c *Client) Query(ctx context.Context, query string) ([]float32, error) {
+	if strings.TrimSpace(query) == "" {
+		return nil, errors.New("embedding query must not be empty")
+	}
+	vectors, err := c.Vectors(ctx, []string{c.text(c.cfg.QueryPrefix, query)})
+	if err != nil {
+		return nil, err
+	}
+	return vectors[0], nil
+}
+
+func (c *Client) Vectors(ctx context.Context, texts []string) ([][]float32, error) {
+	vectors, err := c.EmbedStrings(ctx, texts)
+	if err != nil {
+		return nil, err
+	}
+	out := make([][]float32, len(vectors))
+	for i, vector := range vectors {
+		out[i] = make([]float32, len(vector))
+		var squaredNorm float64
+		for _, v := range vector {
+			f := float64(float32(v))
+			squaredNorm += f * f
+		}
+		norm := math.Sqrt(squaredNorm)
+		for j, v := range vector {
+			// Cosine is scale-invariant. Unit normalization avoids float32
+			// overflow/underflow inside PostgreSQL distance calculations.
+			out[i][j] = float32(float64(float32(v)) / norm)
+		}
+	}
+	return out, nil
+}
+
+// EmbedStrings makes exactly one request, with no retries or provider fallback.
+// Per-call Eino overrides are rejected so index/query spaces cannot diverge.
+func (c *Client) EmbedStrings(ctx context.Context, texts []string, opts ...eino.Option) ([][]float64, error) {
+	if len(opts) != 0 || len(texts) > c.cfg.BatchSize {
+		return nil, errors.New("embedding call exceeds configured batch or option budget")
+	}
+	if len(texts) == 0 {
+		return [][]float64{}, nil
+	}
+	for _, text := range texts {
+		if !utf8.ValidString(text) || strings.TrimSpace(text) == "" || strings.ContainsRune(text, 0) ||
+			utf8.RuneCountInString(text) > c.cfg.MaxInputRunes {
+			return nil, errors.New("embedding text exceeds input budget or is invalid")
+		}
+	}
+	var dimensions *int
+	if c.cfg.SendDimensions {
+		dimensions = &c.cfg.Dimensions
+	}
+	body, err := json.Marshal(struct {
+		Model      string   `json:"model"`
+		Input      []string `json:"input"`
+		Encoding   string   `json:"encoding_format"`
+		Dimensions *int     `json:"dimensions,omitempty"`
+	}{c.cfg.Model, texts, "float", dimensions})
+	if err != nil {
+		return nil, errors.New("could not encode embedding input")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.Endpoint, bytes.NewReader(body))
+	if err != nil {
+		return nil, errors.New("could not construct embedding request")
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if c.key != "" {
+		req.Header.Set("Authorization", "Bearer "+c.key)
+	}
+	response, err := c.http.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, errors.New("embedding request failed or timed out")
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil, errors.New("embedding endpoint rejected the request")
+	}
+	const maxResponse = 8 << 20
+	data, err := io.ReadAll(io.LimitReader(response.Body, maxResponse+1))
+	if err != nil || len(data) > maxResponse {
+		return nil, errors.New("embedding response exceeds budget or could not be read")
+	}
+	var output struct {
+		Data []struct {
+			Index  *int      `json:"index"`
+			Vector []float64 `json:"embedding"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(data, &output); err != nil || len(output.Data) != len(texts) {
+		return nil, errors.New("embedding endpoint returned an invalid vector count")
+	}
+	out := make([][]float64, len(texts))
+	for _, item := range output.Data {
+		if item.Index == nil || *item.Index < 0 || *item.Index >= len(texts) || out[*item.Index] != nil {
+			return nil, errors.New("embedding endpoint returned invalid indices")
+		}
+		if len(item.Vector) != c.cfg.Dimensions {
+			slog.Warn("embedding dimension mismatch; refusing incompatible vectors",
+				"configured_dimensions", c.cfg.Dimensions, "returned_dimensions", len(item.Vector))
+			return nil, fmt.Errorf("embedding endpoint returned %d dimensions; configured %d", len(item.Vector), c.cfg.Dimensions)
+		}
+		var norm float64
+		for _, v := range item.Vector {
+			f := float32(v)
+			if math.IsNaN(v) || math.IsInf(v, 0) || math.IsInf(float64(f), 0) {
+				return nil, errors.New("embedding endpoint returned a non-finite vector")
+			}
+			norm += float64(f) * float64(f)
+		}
+		if norm == 0 {
+			return nil, errors.New("embedding endpoint returned a zero vector")
+		}
+		out[*item.Index] = item.Vector
+	}
+	return out, nil
+}
