@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"eve-tran/api"
+	"eve-tran/internal/debugtrace"
 	appruntime "eve-tran/internal/runtime"
 	"eve-tran/internal/translation"
 
@@ -235,6 +236,7 @@ func (handlers) Translate(ctx context.Context, input api.TranslateRequestObject)
 		return nil, &httpError{400, "invalid_language", "target_language must be a valid BCP-47 language tag"}
 	}
 	state := stateOf(ctx)
+	state.snapshot.TraceRequest(ctx, state.scope)
 	if state.snapshot.Translator == nil {
 		return nil, &httpError{503, "provider_unavailable", "Translation provider is disabled"}
 	}
@@ -246,6 +248,7 @@ func (handlers) Translate(ctx context.Context, input api.TranslateRequestObject)
 		Retriever: state.snapshot.Searcher(state.scope),
 	}, nil)
 	if err != nil {
+		debugtrace.Add(ctx, "translation.error", map[string]any{"error": "translation_or_retrieval_failed", "deadline_exceeded": errors.Is(err, context.DeadlineExceeded)})
 		if errors.Is(err, context.DeadlineExceeded) {
 			return nil, &httpError{504, "provider_timeout", "Translation exceeded its deadline"}
 		}
@@ -255,6 +258,7 @@ func (handlers) Translate(ctx context.Context, input api.TranslateRequestObject)
 	if !state.snapshot.HasSDE() {
 		warnings = append(warnings, translation.SDEUnavailable)
 	}
+	debugtrace.Add(ctx, "translation.result", map[string]any{"result": result, "warnings": warnings, "request_id": state.id})
 	return api.Translate200JSONResponse{
 		Text: result.Text, TargetLanguage: target, Action: api.TranslationResponseAction(result.Action),
 		DetectedLanguages: result.DetectedLanguages, Warnings: warnings,

@@ -33,6 +33,14 @@ llm:
   #   tool_calling: false
   # Repairs are opt-in: each attempt can incur another model request.
   output_repair_attempts: 0
+  # Omit reasoning controls to retain the provider's defaults. Enabling reasoning
+  # can increase cost/latency. Effort and budget_tokens are mutually exclusive.
+  # reasoning:
+  #   enabled: true
+  #   effort: low                 # OpenAI/OpenRouter
+  #   include_in_trace: false      # Only provider-returned reasoning, debug UI only
+  # For Anthropic, replace effort with budget_tokens: 1024 (or a larger budget
+  # below max_output_tokens). OpenAI uses effort, not a separate reasoning budget.
   headers: {}
   extra_body: {}
 
@@ -85,3 +93,10 @@ rerank:
   timeout: 5s
   candidate_limit: 40
   top_n: 20
+
+# Opt-in local server-rendered workbench. Compose's debug profile enables this.
+debug:
+  enabled: false
+  address: "127.0.0.1:8081"
+  allow_non_loopback: false
+  allow_paid_embeddings: false

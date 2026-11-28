@@ -149,6 +149,8 @@ returned-size mismatches log a warning and fail.
 
 ## 7. Harden and package
 
+- [x] Add an opt-in local debug workbench, isolated DB bootstrap, bounded private
+  request traces and provider-aware reasoning configuration (no live calls needed).
 - [ ] Complete a reviewed translation/evaluation corpus.
 - [ ] Validate key rotation and generation pinning during concurrent requests.
 - [ ] Add synchronization metrics, cost/token visibility, ingress rate limiting,

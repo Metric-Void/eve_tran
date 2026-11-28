@@ -1,5 +1,13 @@
 # Docker Compose development, testing, and deployment
 
+## Local debugging interface
+
+The opt-in `debug` profile starts a separate PostgreSQL database, applies migrations,
+loads glossaries, and serves a server-rendered API trace workbench on
+`http://127.0.0.1:8081/` (normal API/Swagger on port 8082). Embeddings are paused
+unless explicitly approved. See [the debugging guide](debugging.md) for startup,
+authentication, cost controls, privacy, and reasoning configuration.
+
 ## Deterministic tests
 
 ```sh

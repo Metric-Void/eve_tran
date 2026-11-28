@@ -2,12 +2,14 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"eve-tran/internal/debugtrace"
 	"eve-tran/internal/embedding"
 	"eve-tran/internal/embeddingtest"
 	"eve-tran/internal/glossary"
@@ -314,5 +316,41 @@ func TestHybridCandidateEvaluationHomonymsSlangCJKAndSparseNames(t *testing.T) {
 				t.Fatal("official fallback candidate missing for sparse glossary")
 			}
 		}
+	}
+}
+
+func TestHybridTraceScoresAndBootstrapCountsStayScoped(t *testing.T) {
+	store := testStore(t)
+	terms, _ := fixtures(t)
+	if err := store.Import(context.Background(), terms, []string{"alice", "bob"}); err != nil {
+		t.Fatal(err)
+	}
+	fixture := embeddingtest.New()
+	defer fixture.Close()
+	client, err := embedding.New(fixture.Config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	index, err := store.IndexEmbeddings(context.Background(), client, terms.Revision, "", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, trace := debugtrace.New(context.Background())
+	vector, err := client.Query(ctx, "trade hub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.HybridSearch(ctx, index.ID, "alice", "trade hub", vector, 10); err != nil {
+		t.Fatal(err)
+	}
+	events, _ := trace.Snapshot()
+	raw, _ := json.Marshal(events)
+	if !strings.Contains(string(raw), "cosine_similarity") || !strings.Contains(string(raw), "fusion_score") ||
+		strings.Contains(string(raw), "Private mixed-language slang") {
+		t.Fatal("hybrid trace omitted scores or leaked another scope")
+	}
+	counts, err := store.EmbeddingCounts(ctx, index.ID, "alice")
+	if err != nil || counts["documents"] != 2 || counts["embedded"] != 2 {
+		t.Fatalf("bootstrap counts crossed scopes: %v %v", counts, err)
 	}
 }

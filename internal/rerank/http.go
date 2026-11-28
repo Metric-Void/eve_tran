@@ -9,9 +9,11 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"time"
 	"unicode/utf8"
 
 	"eve-tran/internal/config"
+	"eve-tran/internal/debugtrace"
 	"eve-tran/internal/glossary"
 )
 
@@ -20,6 +22,8 @@ type Client struct {
 	client   *http.Client
 	key      string
 }
+
+func (c *Client) TraceSecrets(ctx context.Context) { debugtrace.Secrets(ctx, c.key) }
 
 func New(cfg config.Rerank) (*Client, error) {
 	if !cfg.Enabled {
@@ -42,6 +46,8 @@ func New(cfg config.Rerank) (*Client, error) {
 }
 
 func (c *Client) Rerank(ctx context.Context, query string, docs []glossary.Term, topN int) ([]glossary.Term, error) {
+	debugtrace.Secrets(ctx, c.key)
+	start := time.Now()
 	if len(docs) == 0 || topN <= 0 {
 		return []glossary.Term{}, nil
 	}
@@ -115,5 +121,6 @@ func (c *Client) Rerank(ctx context.Context, query string, docs []glossary.Term,
 		seen[*result.Index] = true
 		ordered = append(ordered, docs[*result.Index])
 	}
+	debugtrace.Add(ctx, "rerank.scores", map[string]any{"model": c.settings.Model, "scores": output.Results, "documents": ordered, "duration_ms": time.Since(start).Milliseconds()})
 	return ordered, nil
 }

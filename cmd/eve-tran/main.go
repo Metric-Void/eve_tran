@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"eve-tran/internal/config"
+	"eve-tran/internal/debugui"
 	"eve-tran/internal/httpapi"
 	appruntime "eve-tran/internal/runtime"
 	"eve-tran/internal/translation"
@@ -91,8 +92,34 @@ func run(path string, logger *slog.Logger) error {
 		stop()
 		<-reloadDone
 	}()
-	failures := make(chan error, 1)
-	go func() { failures <- server.ListenAndServe() }()
+	servers := []*http.Server{server}
+	if settings := store.Current().Debug; settings.Enabled {
+		debug, err := debugui.New(store, handler)
+		if err != nil {
+			return err
+		}
+		servers = append(servers, &http.Server{
+			Addr: settings.Address, Handler: debug, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
+			WriteTimeout: 5*time.Minute + 10*time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10,
+			BaseContext: func(net.Listener) context.Context { return ctx },
+		})
+		logger.Warn("local debug interface enabled; authenticated traces contain private text",
+			"address", settings.Address, "embedding_generation_paused", settings.EmbeddingsPaused)
+	}
+	defer func() {
+		stop()
+		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		for _, server := range servers {
+			if err := server.Shutdown(shutdown); err != nil {
+				_ = server.Close()
+			}
+		}
+	}()
+	failures := make(chan error, len(servers))
+	for _, server := range servers {
+		go func() { failures <- server.ListenAndServe() }()
+	}
 	logger.Info("service starting", "address", server.Addr, "grounding", store.Current().GroundingMode())
 	select {
 	case err := <-failures:
@@ -101,8 +128,6 @@ func run(path string, logger *slog.Logger) error {
 		}
 		return err
 	case <-ctx.Done():
-		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		return server.Shutdown(shutdown)
+		return nil
 	}
 }

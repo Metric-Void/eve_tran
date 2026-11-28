@@ -70,6 +70,15 @@
 
 ## Verification
 
+The opt-in debug workbench adds a separate loopback-published listener/database
+profile, safe lexical bootstrap until paid embeddings are approved, and bounded
+request-local traces of retrieval/scores, messages, tool calls, validation and
+reported usage. It is server-rendered without JavaScript. Tests cover authentication,
+credential redaction, scope isolation, cross-origin rejection, HTML escaping,
+reasoning opt-in, normal API isolation, and hybrid SQL diagnostics.
+First-class provider-specific reasoning controls preserve defaults when omitted.
+See [debugging](debugging.md) for operation and limitations.
+
 Compose's race-enabled suite passes against PostgreSQL 17.12 / pgvector 0.8.7;
 `go vet ./...` passes. The non-root, read-only app image was checked through
 Swagger, liveness, and its container health-check command.

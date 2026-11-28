@@ -15,9 +15,11 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"eve-tran/internal/config"
+	"eve-tran/internal/debugtrace"
 	"eve-tran/internal/glossary"
 
 	eino "github.com/cloudwego/eino/components/embedding"
@@ -66,8 +68,9 @@ func NewWithTransport(cfg config.Embedding, transport http.RoundTripper) (*Clien
 	}, nil
 }
 
-func (c *Client) Profile() Profile { return c.profile }
-func (c *Client) BatchSize() int   { return c.cfg.BatchSize }
+func (c *Client) Profile() Profile                 { return c.profile }
+func (c *Client) BatchSize() int                   { return c.cfg.BatchSize }
+func (c *Client) TraceSecrets(ctx context.Context) { debugtrace.Secrets(ctx, c.key) }
 
 func (c *Client) text(prefix, value string) string {
 	runes := []rune(prefix + value)
@@ -129,7 +132,16 @@ func (c *Client) Vectors(ctx context.Context, texts []string) ([][]float32, erro
 
 // EmbedStrings makes exactly one request, with no retries or provider fallback.
 // Per-call Eino overrides are rejected so index/query spaces cannot diverge.
-func (c *Client) EmbedStrings(ctx context.Context, texts []string, opts ...eino.Option) ([][]float64, error) {
+func (c *Client) EmbedStrings(ctx context.Context, texts []string, opts ...eino.Option) (vectors [][]float64, err error) {
+	debugtrace.Secrets(ctx, c.key)
+	start := time.Now()
+	defer func() {
+		event := map[string]any{"model": c.cfg.Model, "dimensions": c.cfg.Dimensions, "count": len(texts), "duration_ms": time.Since(start).Milliseconds(), "failed": err != nil}
+		if err != nil {
+			event["error"] = err.Error()
+		}
+		debugtrace.Add(ctx, "embedding.result", event)
+	}()
 	if len(opts) != 0 || len(texts) > c.cfg.BatchSize {
 		return nil, errors.New("embedding call exceeds configured batch or option budget")
 	}
@@ -155,6 +167,7 @@ func (c *Client) EmbedStrings(ctx context.Context, texts []string, opts ...eino.
 	if err != nil {
 		return nil, errors.New("could not encode embedding input")
 	}
+	debugtrace.Add(ctx, "embedding.request", map[string]any{"model": c.cfg.Model, "dimensions": c.cfg.Dimensions, "inputs": texts})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.Endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, errors.New("could not construct embedding request")
@@ -171,6 +184,7 @@ func (c *Client) EmbedStrings(ctx context.Context, texts []string, opts ...eino.
 		return nil, errors.New("embedding request failed or timed out")
 	}
 	defer response.Body.Close()
+	debugtrace.Add(ctx, "embedding.http", map[string]any{"status": response.StatusCode})
 	if response.StatusCode != http.StatusOK {
 		return nil, errors.New("embedding endpoint rejected the request")
 	}
@@ -184,6 +198,20 @@ func (c *Client) EmbedStrings(ctx context.Context, texts []string, opts ...eino.
 			Index  *int      `json:"index"`
 			Vector []float64 `json:"embedding"`
 		} `json:"data"`
+	}
+	// Usage may include nested provider-specific cost details. Decode it
+	// separately so optional diagnostics cannot invalidate a valid vector batch.
+	var usage struct {
+		Usage map[string]any `json:"usage"`
+	}
+	if json.Unmarshal(data, &usage) == nil && debugtrace.Enabled(ctx) {
+		numbers := map[string]float64{}
+		for key, value := range usage.Usage {
+			if number, ok := value.(float64); ok {
+				numbers[key] = number
+			}
+		}
+		debugtrace.Add(ctx, "embedding.usage", numbers)
 	}
 	if err := json.Unmarshal(data, &output); err != nil || len(output.Data) != len(texts) {
 		return nil, errors.New("embedding endpoint returned an invalid vector count")

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"eve-tran/internal/debugtrace"
 	"eve-tran/internal/embedding"
 	"eve-tran/internal/glossary"
 	"eve-tran/internal/retrieval"
@@ -24,6 +25,15 @@ type EmbeddingProgress struct {
 	EmbeddingState
 	Busy, Pending     bool
 	Batches, Embedded int
+}
+
+func (s *Store) EmbeddingCounts(ctx context.Context, indexID, scope string) (map[string]int, error) {
+	var total, ready int
+	err := s.pool.QueryRow(ctx, `SELECT count(*),count(c.content_hash)
+		FROM embedding_index_documents m JOIN embedding_indexes i USING(index_id)
+		LEFT JOIN embedding_cache c ON c.profile=i.profile AND c.scope=m.scope AND c.content_hash=m.content_hash
+		WHERE m.index_id=$1 AND (m.source='sde' OR m.scope=$2)`, indexID, scope).Scan(&total, &ready)
+	return map[string]int{"documents": total, "embedded": ready, "pending": total - ready}, err
 }
 
 func embeddingIndexID(profile, glossaryGeneration, sdeGeneration string) string {
@@ -239,7 +249,8 @@ func (s *Store) HybridSearch(ctx context.Context, indexID, scope, query string, 
 	SELECT a.source,CASE WHEN a.source='glossary' THEN
 		(SELECT g.document FROM glossary_documents g WHERE g.generation=$4 AND g.scope=a.scope AND g.document_id=a.document_id)
 	ELSE (SELECT e.document FROM sde_dataset_tables d JOIN sde_documents e USING(table_key)
-		WHERE d.generation=$5 AND e.document_key=substring(a.document_id FROM 5) LIMIT 1) END
+		WHERE d.generation=$5 AND e.document_key=substring(a.document_id FROM 5) LIMIT 1) END,
+		1 - (a.embedding <=> $6) AS cosine_similarity
 	FROM authorized a ORDER BY a.embedding <=> $6,a.source,a.document_id LIMIT $7`,
 		indexID, profile, scope, glossaryGeneration, sdeGeneration, pgvector.NewVector(vector), limit)
 	if err != nil {
@@ -247,10 +258,12 @@ func (s *Store) HybridSearch(ctx context.Context, indexID, scope, query string, 
 	}
 	defer rows.Close()
 	dense := []glossary.Term{}
+	scores := []map[string]any{}
 	for rows.Next() {
 		var source string
 		var raw []byte
-		if err := rows.Scan(&source, &raw); err != nil {
+		var similarity float64
+		if err := rows.Scan(&source, &raw, &similarity); err != nil {
 			return nil, err
 		}
 		var term glossary.Term
@@ -264,9 +277,13 @@ func (s *Store) HybridSearch(ctx context.Context, indexID, scope, query string, 
 			return nil, err
 		}
 		dense = append(dense, term)
+		if debugtrace.Enabled(ctx) {
+			scores = append(scores, map[string]any{"document": term, "cosine_similarity": similarity})
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return retrieval.Fuse(query, limit, custom, official, dense), nil
+	debugtrace.Add(ctx, "retrieval.hybrid", map[string]any{"index": indexID, "scope": scope, "lexical_glossary": custom, "lexical_sde": official, "semantic": scores})
+	return retrieval.FuseContext(ctx, query, limit, custom, official, dense), nil
 }

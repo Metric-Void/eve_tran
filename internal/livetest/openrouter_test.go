@@ -166,7 +166,12 @@ func TestConfiguredOpenRouter(t *testing.T) {
 	if cfg.LLM.ExtraBody == nil {
 		cfg.LLM.ExtraBody = map[string]any{}
 	}
-	cfg.LLM.ExtraBody["reasoning"] = map[string]any{"enabled": false}
+	for _, field := range []string{"reasoning", "reasoning_effort", "thinking", "include_reasoning"} {
+		delete(cfg.LLM.ExtraBody, field)
+	}
+	disabled := false
+	cfg.LLM.Reasoning = config.Reasoning{Enabled: &disabled}
+	cfg.Debug.Enabled = false // Never create a debug listener or debug-only key in a smoke.
 	for scope, name := range cfg.Glossaries {
 		if !filepath.IsAbs(name) {
 			cfg.Glossaries[scope] = filepath.Join(filepath.Dir(path), name)

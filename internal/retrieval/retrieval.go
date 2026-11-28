@@ -5,8 +5,10 @@ import (
 	"context"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 
+	"eve-tran/internal/debugtrace"
 	"eve-tran/internal/glossary"
 
 	"golang.org/x/text/unicode/norm"
@@ -37,14 +39,21 @@ func (s Service) Search(ctx context.Context, query string, limit int) ([]glossar
 	if limit <= 0 {
 		return []glossary.Term{}, nil
 	}
-	if s.Reranker == nil {
-		return s.Base.Search(ctx, query, limit)
+	start := time.Now()
+	candidateLimit := limit
+	if s.Reranker != nil {
+		candidateLimit = s.CandidateLimit
 	}
-	docs, err := s.Base.Search(ctx, query, s.CandidateLimit)
+	docs, err := s.Base.Search(ctx, query, candidateLimit)
+	debugtrace.Add(ctx, "retrieval.candidates", map[string]any{"query": query, "limit": candidateLimit, "documents": docs, "failed": err != nil, "duration_ms": time.Since(start).Milliseconds()})
 	if err != nil || len(docs) == 0 {
 		return docs, err
 	}
-	return s.Reranker.Rerank(ctx, query, docs, min(limit, s.TopN))
+	if s.Reranker != nil {
+		docs, err = s.Reranker.Rerank(ctx, query, docs, min(limit, s.TopN))
+	}
+	debugtrace.Add(ctx, "retrieval.result", map[string]any{"query": query, "documents": docs, "reranked": s.Reranker != nil, "failed": err != nil, "duration_ms": time.Since(start).Milliseconds()})
+	return docs, err
 }
 
 func Memory(terms []glossary.Term) Searcher {
@@ -59,6 +68,10 @@ func Memory(terms []glossary.Term) Searcher {
 // Fuse combines lexical/dense ranks without merging distinct senses. Exact
 // surface matches remain candidates with a large boost, not substitutions.
 func Fuse(query string, limit int, lists ...[]glossary.Term) []glossary.Term {
+	return FuseContext(context.Background(), query, limit, lists...)
+}
+
+func FuseContext(ctx context.Context, query string, limit int, lists ...[]glossary.Term) []glossary.Term {
 	key := func(term glossary.Term) string {
 		if term.Source == "sde" {
 			return "sde\x00" + term.ID
@@ -89,7 +102,15 @@ func Fuse(query string, limit int, lists ...[]glossary.Term) []glossary.Term {
 		}
 		return scores[key(all[i])] > scores[key(all[j])]
 	})
-	return all[:min(max(limit, 0), len(all))]
+	all = all[:min(max(limit, 0), len(all))]
+	if debugtrace.Enabled(ctx) {
+		ranks := []map[string]any{}
+		for i, term := range all {
+			ranks = append(ranks, map[string]any{"rank": i + 1, "document": term, "fusion_score": scores[key(term)]})
+		}
+		debugtrace.Add(ctx, "retrieval.fusion", map[string]any{"query": query, "ranked": ranks})
+	}
+	return all
 }
 
 // Tokens combines ordinary words with CJK unigrams/bigrams. It is a bounded

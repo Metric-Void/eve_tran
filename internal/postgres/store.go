@@ -240,27 +240,7 @@ func (s *Store) Search(ctx context.Context, generation, scope, query string, lim
 		}
 		lists = append(lists, dense)
 	}
-	scores, docs := map[string]float64{}, map[string]glossary.Term{}
-	for _, list := range lists {
-		for rank, term := range list {
-			docs[term.ID] = term
-			scores[term.ID] += 1 / float64(60+rank)
-		}
-	}
-	all := make([]glossary.Term, 0, len(docs))
-	for _, term := range docs {
-		all = append(all, term)
-	}
-	for _, term := range glossary.Search(all, query, len(all)) {
-		scores[term.ID] += 1
-	}
-	sort.Slice(all, func(i, j int) bool {
-		if scores[all[i].ID] == scores[all[j].ID] {
-			return all[i].ID < all[j].ID
-		}
-		return scores[all[i].ID] > scores[all[j].ID]
-	})
-	return all[:min(limit, len(all))], nil
+	return retrieval.FuseContext(ctx, query, limit, lists...), nil
 }
 
 func scanTerms(rows pgx.Rows) ([]glossary.Term, error) {

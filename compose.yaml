@@ -9,6 +9,54 @@ x-database: &database
     retries: 30
 
 services:
+  db-debug:
+    <<: *database
+    profiles: [debug]
+    environment:
+      POSTGRES_USER: eve_tran
+      POSTGRES_DB: eve_tran
+      POSTGRES_PASSWORD: local-debug-only
+    volumes:
+      - postgres-debug:/var/lib/postgresql/data
+
+  debug:
+    profiles: [debug]
+    build:
+      context: .
+      target: runtime
+    depends_on:
+      db-debug:
+        condition: service_healthy
+    environment:
+      EVE_TRAN_LISTEN: "0.0.0.0:8080"
+      EVE_TRAN_DOTENV: "0"
+      EVE_TRAN_DATABASE_URL: postgres://eve_tran:local-debug-only@db-debug:5432/eve_tran?sslmode=disable
+      EVE_TRAN_DEBUG: "1"
+      EVE_TRAN_DEBUG_LISTEN: "0.0.0.0:8081"
+      # Safe only because BOTH published ports bind to host loopback.
+      EVE_TRAN_DEBUG_ALLOW_NONLOOPBACK: "1"
+      EVE_TRAN_DEBUG_ALLOW_EMBEDDINGS: ${EVE_TRAN_DEBUG_ALLOW_EMBEDDINGS:-0}
+      EVE_TRAN_DEBUG_API_KEY: ${EVE_TRAN_DEBUG_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      RERANK_API_KEY: ${RERANK_API_KEY:-}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
+    ports:
+      - "127.0.0.1:${EVE_TRAN_DEBUG_PORT:-8081}:8081"
+      - "127.0.0.1:${EVE_TRAN_DEBUG_API_PORT:-8082}:8080"
+    volumes:
+      - ${EVE_TRAN_CONFIG_DIR:-.}:/configuration:ro
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: ["CMD", "/eve-tran", "-healthcheck"]
+      interval: 10s
+      timeout: 4s
+      retries: 3
+
   db:
     <<: *database
     profiles: [app]
@@ -102,5 +150,6 @@ services:
 
 volumes:
   postgres:
+  postgres-debug:
   go-modules:
   go-build:

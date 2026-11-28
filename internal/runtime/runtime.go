@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"eve-tran/internal/config"
+	"eve-tran/internal/debugtrace"
 	"eve-tran/internal/embedding"
 	"eve-tran/internal/glossary"
 	"eve-tran/internal/postgres"
@@ -32,18 +33,20 @@ type credential struct {
 }
 
 type Snapshot struct {
-	Server     config.Server
-	Glossary   *glossary.Snapshot
-	Translator translation.Translator
-	keys       []credential
-	database   *postgres.Store
-	ranker     retrieval.Reranker
-	rerank     config.Rerank
-	sdeClient  *sde.Client
-	sdeState   postgres.SDEState
-	sdeTarget  postgres.SDEState
-	embedder   *embedding.Client
-	index      postgres.EmbeddingState
+	Server            config.Server
+	Debug             config.Debug
+	Glossary          *glossary.Snapshot
+	Translator        translation.Translator
+	keys              []credential
+	database          *postgres.Store
+	ranker            retrieval.Reranker
+	rerank            config.Rerank
+	sdeClient         *sde.Client
+	sdeState          postgres.SDEState
+	sdeTarget         postgres.SDEState
+	embedder          *embedding.Client
+	embeddingSettings config.Embedding
+	index             postgres.EmbeddingState
 }
 
 func (s *Snapshot) Searcher(scope string) retrieval.Searcher {
@@ -109,8 +112,59 @@ func (s *Snapshot) HasEmbeddings() bool { return s.embedder != nil && s.index.Co
 
 func (s *Snapshot) AwaitingEmbeddings() bool { return s.embedder != nil && !s.index.Complete }
 
+func (s *Snapshot) TraceSecrets(ctx context.Context) {
+	if source, ok := s.Translator.(interface{ TraceSecrets(context.Context) }); ok {
+		source.TraceSecrets(ctx)
+	}
+	if s.embedder != nil {
+		s.embedder.TraceSecrets(ctx)
+	}
+	if source, ok := s.ranker.(interface{ TraceSecrets(context.Context) }); ok {
+		source.TraceSecrets(ctx)
+	}
+}
+
+func (s *Snapshot) TraceRequest(ctx context.Context, scope string) {
+	s.TraceSecrets(ctx)
+	debugtrace.Add(ctx, "request.snapshot", map[string]any{
+		"scope": scope, "grounding": s.GroundingMode(), "glossary_generation": s.Glossary.Revision,
+		"sde_generation": s.sdeState.Generation, "sde_release": s.sdeState.Release,
+		"embedding_index": s.index.ID,
+	})
+}
+
+func (s *Snapshot) DebugStatus(ctx context.Context, scope string) map[string]any {
+	status := map[string]any{"scope": scope, "grounding": s.GroundingMode(),
+		"glossary_generation": s.Glossary.Revision, "glossary_entries": len(s.Glossary.ForScope(scope)),
+		"sde_release": s.sdeState.Release, "sde_pending_release": s.sdeTarget.Release,
+		"awaiting_sde": s.AwaitingSDE(), "awaiting_embeddings": s.AwaitingEmbeddings(),
+		"paid_embeddings_paused": s.Debug.EmbeddingsPaused, "provider_enabled": s.Translator != nil}
+	status["embedding"] = map[string]any{"model": s.embeddingSettings.Model, "dimensions": s.embeddingSettings.Dimensions, "enabled": s.embedder != nil}
+	if s.database != nil {
+		status["database_ready"] = s.database.Ping(ctx) == nil
+	} else {
+		status["database_ready"] = false
+	}
+	if info, ok := s.Translator.(interface{ DebugInfo() any }); ok {
+		status["translation"] = info.DebugInfo()
+	}
+	if s.embedder != nil {
+		status["embedding_profile"] = s.embedder.Profile()
+		state, err := s.database.EmbeddingIndex(ctx, s.embedder.Profile().ID, s.Glossary.Revision, s.sdeTarget.Generation)
+		if err == nil {
+			status["embedding_target_index"] = state
+			if counts, err := s.database.EmbeddingCounts(ctx, state.ID, scope); err == nil {
+				status["embedding_progress"] = counts
+			}
+		}
+	}
+	return status
+}
+
 func (s *Snapshot) Authenticate(token string) (string, bool) {
-	if len(token) < 16 || len(token) > 512 {
+	// Configured digests are authoritative; do not silently reject a matching
+	// key based on an undocumented minimum length. Keep the work bound.
+	if len(token) == 0 || len(token) > 512 {
 		return "", false
 	}
 	digest := sha256.Sum256([]byte(token))
@@ -177,6 +231,10 @@ func (s *Store) Reload(ctx context.Context) error {
 	}
 	if old := s.Current(); old != nil && old.Server.Address != cfg.Server.Address {
 		return errors.New("listener address changed; restart required")
+	}
+	if old := s.Current(); old != nil && (old.Debug.Enabled != cfg.Debug.Enabled || old.Debug.Address != cfg.Debug.Address ||
+		old.Debug.AllowNonLoopback != cfg.Debug.AllowNonLoopback) {
+		return errors.New("debug listener changed; restart required")
 	}
 	dsn := ""
 	var client *sde.Client
@@ -246,10 +304,11 @@ func (s *Store) Reload(ctx context.Context) error {
 			}
 		}
 	}
-	next := &Snapshot{Server: cfg.Server, Glossary: terms, Translator: provider}
+	next := &Snapshot{Server: cfg.Server, Debug: cfg.Debug, Glossary: terms, Translator: provider}
 	next.database, next.rerank = s.database, cfg.Rerank
 	next.sdeClient, next.sdeState = client, sdeState
 	next.sdeTarget, next.embedder, next.index = sdeState, embedder, index
+	next.embeddingSettings = cfg.Embedding
 	// A compatible previous complete pair can serve while a newer SDE generation
 	// is being indexed. Never mix new documents with an old vector manifest.
 	if old := s.Current(); old != nil && embedder != nil && !index.Complete &&

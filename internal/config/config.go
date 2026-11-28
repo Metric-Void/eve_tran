@@ -29,6 +29,7 @@ type Config struct {
 	Rerank     Rerank            `yaml:"rerank"`
 	SDE        SDE               `yaml:"sde"`
 	Embedding  Embedding         `yaml:"embedding"`
+	Debug      Debug             `yaml:"debug"`
 }
 
 type Server struct {
@@ -57,8 +58,60 @@ type LLM struct {
 	OutputStrategy       string            `yaml:"output_strategy"`
 	OutputRepairAttempts int               `yaml:"output_repair_attempts"`
 	Capabilities         Capabilities      `yaml:"capabilities,omitempty"`
+	Reasoning            Reasoning         `yaml:"reasoning,omitempty"`
 	Headers              map[string]string `yaml:"headers"`
 	ExtraBody            map[string]any    `yaml:"extra_body"`
+}
+
+type Debug struct {
+	Enabled             bool   `yaml:"enabled"`
+	Address             string `yaml:"address"`
+	AllowNonLoopback    bool   `yaml:"allow_non_loopback"`
+	AllowPaidEmbeddings bool   `yaml:"allow_paid_embeddings"`
+	EmbeddingsPaused    bool   `yaml:"-"`
+}
+
+type Reasoning struct {
+	Enabled        *bool  `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	Effort         string `yaml:"effort,omitempty" json:"effort,omitempty"`
+	BudgetTokens   int    `yaml:"budget_tokens,omitempty" json:"budget_tokens,omitempty"`
+	IncludeInTrace bool   `yaml:"include_in_trace,omitempty" json:"include_in_trace"`
+}
+
+func (r Reasoning) Configured() bool {
+	return r.Enabled != nil || r.Effort != "" || r.BudgetTokens != 0
+}
+
+func (r Reasoning) Validate(driver string, maxOutput int) error {
+	if r.BudgetTokens < 0 || r.BudgetTokens >= maxOutput && r.BudgetTokens != 0 {
+		return errors.New("reasoning budget_tokens must be positive and smaller than max_output_tokens")
+	}
+	switch r.Effort {
+	case "", "none", "minimal", "low", "medium", "high", "xhigh":
+	default:
+		return errors.New("invalid reasoning effort")
+	}
+	if r.Effort != "" && r.BudgetTokens != 0 {
+		return errors.New("choose reasoning effort or budget_tokens, not both")
+	}
+	if r.Enabled != nil && !*r.Enabled && (r.Effort != "" || r.BudgetTokens != 0 || r.IncludeInTrace) {
+		return errors.New("disabled reasoning cannot set effort, budget, or include_in_trace")
+	}
+	if r.Enabled != nil && *r.Enabled && r.Effort == "none" {
+		return errors.New("enabled reasoning conflicts with effort none")
+	}
+	if driver == "openai" && r.BudgetTokens != 0 {
+		return errors.New("OpenAI reasoning uses effort, not budget_tokens")
+	}
+	if driver == "anthropic" {
+		if r.Effort != "" {
+			return errors.New("Anthropic reasoning currently uses budget_tokens, not effort")
+		}
+		if (r.Enabled != nil && *r.Enabled || r.BudgetTokens != 0) && r.BudgetTokens < 1024 {
+			return errors.New("Anthropic enabled thinking requires budget_tokens >= 1024")
+		}
+	}
+	return nil
 }
 
 // Capabilities are optional hints for endpoints without model metadata.
@@ -169,6 +222,7 @@ func Defaults() Config {
 		Glossaries: map[string]string{},
 		Database:   Database{URLEnv: "EVE_TRAN_DATABASE_URL", ConnectTimeout: 10 * time.Second},
 		Rerank:     Rerank{Timeout: 5 * time.Second, CandidateLimit: 40, TopN: 20},
+		Debug:      Debug{Address: "127.0.0.1:8081"},
 		Embedding: Embedding{
 			Dimensions: 1536, Timeout: 10 * time.Second, BatchSize: 32, MaxInputRunes: 4096,
 			Preprocessing: "translation-v1", IndexTimeout: 15 * time.Minute,
@@ -211,6 +265,50 @@ func Load(path string) (Config, error) {
 		cfg.Database.Enabled = true
 		cfg.Database.URLEnv = "EVE_TRAN_DATABASE_URL"
 	}
+	for name, target := range map[string]*bool{
+		"EVE_TRAN_DEBUG":                   &cfg.Debug.Enabled,
+		"EVE_TRAN_DEBUG_ALLOW_NONLOOPBACK": &cfg.Debug.AllowNonLoopback,
+		"EVE_TRAN_DEBUG_ALLOW_EMBEDDINGS":  &cfg.Debug.AllowPaidEmbeddings,
+	} {
+		if value, present := os.LookupEnv(name); present {
+			switch strings.ToLower(value) {
+			case "1", "true":
+				*target = true
+			case "0", "false":
+				*target = false
+			default:
+				return cfg, errors.New("debug environment switches must be 0/1 or false/true")
+			}
+		}
+	}
+	if value := os.Getenv("EVE_TRAN_DEBUG_LISTEN"); value != "" {
+		cfg.Debug.Address = value
+	}
+	if cfg.Debug.Enabled {
+		if cfg.Embedding.Enabled && !cfg.Debug.AllowPaidEmbeddings {
+			if err := cfg.Embedding.Validate(); err != nil {
+				return cfg, err
+			}
+			cfg.Debug.EmbeddingsPaused = true
+			cfg.Embedding.Enabled = false // Explicit safe debug override; real file remains untouched.
+		}
+		if token := os.Getenv("EVE_TRAN_DEBUG_API_KEY"); token != "" {
+			if len(token) < 32 || len(token) > 512 || strings.ContainsAny(token, "\r\n") {
+				return cfg, errors.New("debug API key must contain 32–512 single-line bytes")
+			}
+			hash := sha256.Sum256([]byte(token))
+			digest := hex.EncodeToString(hash[:])
+			found := false
+			for _, key := range cfg.APIKeys {
+				if strings.EqualFold(key.SHA256, digest) {
+					found = true
+				}
+			}
+			if !found {
+				cfg.APIKeys = append(cfg.APIKeys, APIKey{ID: "debug-session", Scope: "shared", SHA256: digest})
+			}
+		}
+	}
 	if err := cfg.Validate(); err != nil {
 		return cfg, err
 	}
@@ -233,6 +331,19 @@ func (c Config) Validate() error {
 	}
 	if c.Server.MaxBodyBytes < 1024 || c.Server.MaxBodyBytes > 1<<20 {
 		return errors.New("server.max_body_bytes must be between 1024 and 1048576")
+	}
+	host, port, err := net.SplitHostPort(c.Debug.Address)
+	if err != nil || port == "" {
+		return errors.New("debug.address must be host:port")
+	}
+	if c.Debug.Enabled && !c.Debug.AllowNonLoopback {
+		ip := net.ParseIP(host)
+		if ip == nil || !ip.IsLoopback() {
+			return errors.New("debug listener must use a literal loopback address unless explicitly allowed")
+		}
+	}
+	if c.Debug.Enabled && c.Debug.Address == c.Server.Address {
+		return errors.New("debug and API listeners must have different addresses")
 	}
 	for scope, path := range c.Glossaries {
 		if !scopePattern.MatchString(scope) || strings.TrimSpace(path) == "" {
@@ -291,6 +402,16 @@ func (c LLM) Validate() error {
 	case "", "auto", "native_json_schema", "terminal_tool", "prompt_json":
 	default:
 		return errors.New("llm.output_strategy must be auto, native_json_schema, terminal_tool, or prompt_json")
+	}
+	if err := c.Reasoning.Validate(c.Driver, c.MaxOutputTokens); err != nil {
+		return err
+	}
+	if c.Reasoning.Configured() {
+		for _, field := range []string{"reasoning", "reasoning_effort", "thinking", "include_reasoning"} {
+			if _, exists := c.ExtraBody[field]; exists {
+				return errors.New("first-class reasoning settings conflict with llm.extra_body reasoning fields")
+			}
+		}
 	}
 	if c.Timeout <= 0 || c.Timeout > 5*time.Minute {
 		return errors.New("llm.timeout must be positive and at most 5m")

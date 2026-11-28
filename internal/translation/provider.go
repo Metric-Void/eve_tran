@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 
 	"eve-tran/internal/config"
+	"eve-tran/internal/debugtrace"
 	"eve-tran/internal/glossary"
 	"eve-tran/internal/retrieval"
 
@@ -26,6 +28,7 @@ type Eino struct {
 	model    model.BaseChatModel
 	settings config.LLM
 	plan     *OutputPlan
+	secrets  []string
 }
 
 func (e *Eino) OutputPlan() OutputPlan {
@@ -62,12 +65,17 @@ func NewWithTransport(ctx context.Context, cfg config.LLM, transport http.RoundT
 	if err != nil {
 		return nil, err
 	}
+	if cfg.Driver == "anthropic" && cfg.Reasoning.Configured() &&
+		(cfg.Reasoning.Enabled == nil || *cfg.Reasoning.Enabled) {
+		plan.ForcedToolChoice = false // Anthropic thinking disallows forced named tools.
+	}
+	extraFields := reasoningFields(cfg)
 	client := &http.Client{
 		Timeout: cfg.Timeout,
 		// Never forward provider secrets or custom headers to a redirect target.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		Transport: headerTransport{
-			base: transport, headers: cfg.Headers,
+			base: diagnosticTransport{base: transport}, headers: cfg.Headers,
 		},
 	}
 	format := outputSchema()
@@ -78,7 +86,7 @@ func NewWithTransport(ctx context.Context, cfg config.LLM, transport http.RoundT
 		options := &openai.ChatModelConfig{
 			APIKey: key, BaseURL: cfg.BaseURL, Model: cfg.Model,
 			HTTPClient: client, MaxCompletionTokens: &cfg.MaxOutputTokens,
-			ExtraFields: cfg.ExtraBody,
+			ExtraFields: extraFields,
 		}
 		if native {
 			options.ResponseFormat = &openai.ChatCompletionResponseFormat{
@@ -90,8 +98,8 @@ func NewWithTransport(ctx context.Context, cfg config.LLM, transport http.RoundT
 		}
 		cm, err = openai.NewChatModel(ctx, options)
 	case "openrouter":
-		extra := make(map[string]any, len(cfg.ExtraBody)+1)
-		for k, v := range cfg.ExtraBody {
+		extra := make(map[string]any, len(extraFields)+1)
+		for k, v := range extraFields {
 			extra[k] = v
 		}
 		routing := map[string]any{}
@@ -120,7 +128,7 @@ func NewWithTransport(ctx context.Context, cfg config.LLM, transport http.RoundT
 		options := &claude.Config{
 			Model: cfg.Model, MaxTokens: cfg.MaxOutputTokens,
 			HTTPClient: client, RequestTimeout: cfg.Timeout,
-			AdditionalRequestFields: cfg.ExtraBody,
+			AdditionalRequestFields: extraFields,
 		}
 		if cfg.AuthMode == "bearer" {
 			options.AuthToken = key
@@ -141,7 +149,11 @@ func NewWithTransport(ctx context.Context, cfg config.LLM, transport http.RoundT
 		// SDK constructor errors may include sensitive endpoint details.
 		return nil, errors.New("could not construct configured LLM client")
 	}
-	return &Eino{model: cm, settings: cfg, plan: &plan}, nil
+	secrets := []string{key}
+	for _, value := range cfg.Headers {
+		secrets = append(secrets, value)
+	}
+	return &Eino{model: cm, settings: cfg, plan: &plan, secrets: secrets}, nil
 }
 
 type headerTransport struct {
@@ -185,12 +197,15 @@ type searchInput struct {
 func (e *Eino) Translate(ctx context.Context, request Request, terms []glossary.Term) (Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, e.settings.Timeout)
 	defer cancel()
+	debugtrace.Secrets(ctx, e.secrets...)
+	debugtrace.Add(ctx, "llm.configuration", e.DebugInfo())
 	target, err := Language(request.TargetLanguage)
 	if err != nil {
 		return Result{}, err
 	}
 	request.TargetLanguage = target
 	if !HasLetters(request.Text) {
+		debugtrace.Add(ctx, "translation.passthrough", map[string]any{"action": UnchangedNonText})
 		return Result{
 			Text: request.Text, Action: UnchangedNonText, DetectedLanguages: []string{},
 		}, nil
@@ -263,6 +278,7 @@ func (e *Eino) Translate(ctx context.Context, request Request, terms []glossary.
 	if err != nil {
 		return Result{}, err
 	}
+	activeTools := tools
 	payload, err := json.Marshal(struct {
 		Text       string          `json:"source_text"`
 		Target     string          `json:"target_language"`
@@ -310,23 +326,39 @@ func (e *Eino) Translate(ctx context.Context, request Request, terms []glossary.
 		options := []model.Option{}
 		if repairing || lookupRounds >= e.settings.MaxToolRounds || calls >= e.settings.MaxToolCalls {
 			if strategy == "terminal_tool" {
-				cm, err = bind([]*schema.ToolInfo{final})
+				activeTools = []*schema.ToolInfo{final}
+				cm, err = bind(activeTools)
 				if plan.ForcedToolChoice {
 					options = append(options, model.WithToolChoice(schema.ToolChoiceForced, "submit_translation"))
 				}
 			} else {
+				activeTools = nil
 				cm, err = bind(nil) // No tools/tool_choice fields on tool-less final requests.
 			}
 			if err != nil {
 				return Result{}, err
 			}
 		}
+		if debugtrace.Enabled(ctx) {
+			debugtrace.Add(ctx, "llm.request", map[string]any{"step": step + 1, "messages": e.diagnosticMessages(messages),
+				"tools": activeTools, "output_schema": outputSchema(), "forced_final_tool": len(options) > 0})
+		}
+		start := time.Now()
 		response, err := cm.Generate(ctx, messages, options...)
 		if err != nil {
+			debugtrace.Add(ctx, "llm.error", map[string]any{"error": "generation_failed", "duration_ms": time.Since(start).Milliseconds()})
 			return Result{}, err
 		}
 		if response == nil {
 			return Result{}, errors.New("provider returned no message")
+		}
+		if debugtrace.Enabled(ctx) {
+			event := map[string]any{"message": e.diagnosticMessages([]*schema.Message{response}), "duration_ms": time.Since(start).Milliseconds()}
+			if response.ResponseMeta != nil {
+				event["finish_reason"] = response.ResponseMeta.FinishReason
+				event["usage"] = response.ResponseMeta.Usage
+			}
+			debugtrace.Add(ctx, "llm.response", event)
 		}
 		if response.ResponseMeta != nil {
 			reason := response.ResponseMeta.FinishReason
@@ -343,6 +375,7 @@ func (e *Eino) Translate(ctx context.Context, request Request, terms []glossary.
 			} else {
 				result, err = Decode(response.Content, request)
 			}
+			traceValidation(ctx, result, err)
 			if err == nil {
 				return result, nil
 			}
@@ -370,6 +403,7 @@ func (e *Eino) Translate(ctx context.Context, request Request, terms []glossary.
 			} else {
 				result, err = Decode(response.ToolCalls[0].Function.Arguments, request)
 			}
+			traceValidation(ctx, result, err)
 			if err == nil {
 				return result, nil
 			}
@@ -388,7 +422,10 @@ func (e *Eino) Translate(ctx context.Context, request Request, terms []glossary.
 			if calls > e.settings.MaxToolCalls {
 				return Result{}, errors.New("provider exceeded tool budget")
 			}
+			debugtrace.Add(ctx, "tool.call", map[string]any{"id": call.ID, "name": call.Function.Name, "arguments": call.Function.Arguments})
+			start := time.Now()
 			output, err := search.InvokableRun(ctx, call.Function.Arguments)
+			debugtrace.Add(ctx, "tool.result", map[string]any{"id": call.ID, "result": output, "failed": err != nil, "duration_ms": time.Since(start).Milliseconds()})
 			if err != nil {
 				return Result{}, fmt.Errorf("terminology lookup failed: %w", err)
 			}
