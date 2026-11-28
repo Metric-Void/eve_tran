@@ -9,6 +9,19 @@ x-database: &database
     retries: 30
 
 services:
+  adminer:
+    image: adminer:5
+    profiles: [debug]
+    depends_on:
+      db-debug:
+        condition: service_healthy
+    environment:
+      ADMINER_DEFAULT_SERVER: db-debug
+    ports:
+      - "127.0.0.1:${EVE_TRAN_DEBUG_DB_PORT:-8083}:8080"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
   db-debug:
     <<: *database
     profiles: [debug]
@@ -35,7 +48,6 @@ services:
       EVE_TRAN_DEBUG_LISTEN: "0.0.0.0:8081"
       # Safe only because BOTH published ports bind to host loopback.
       EVE_TRAN_DEBUG_ALLOW_NONLOOPBACK: "1"
-      EVE_TRAN_DEBUG_ALLOW_EMBEDDINGS: ${EVE_TRAN_DEBUG_ALLOW_EMBEDDINGS:-0}
       EVE_TRAN_DEBUG_API_KEY: ${EVE_TRAN_DEBUG_API_KEY:-}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}

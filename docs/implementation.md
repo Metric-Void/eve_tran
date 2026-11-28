@@ -71,7 +71,7 @@
 ## Verification
 
 The opt-in debug workbench adds a separate loopback-published listener/database
-profile, safe lexical bootstrap until paid embeddings are approved, and bounded
+profile, config-controlled embedding bootstrap, and bounded
 request-local traces of retrieval/scores, messages, tool calls, validation and
 reported usage. It is server-rendered without JavaScript. Tests cover authentication,
 credential redaction, scope isolation, cross-origin rejection, HTML escaping,

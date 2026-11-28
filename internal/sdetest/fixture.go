@@ -160,6 +160,9 @@ func Schema(table string) map[string]any {
 		"published":   map[string]any{"type": "boolean"},
 		"deleted":     map[string]any{"type": "boolean"},
 	}
+	if table == "npcCharacters" {
+		properties["description"] = map[string]any{"type": "string"}
+	}
 	required := []string{spec.Key}
 	if spec.NameField != "" {
 		properties[spec.NameField] = map[string]any{"$ref": "#/$defs/Localized"}
@@ -192,6 +195,16 @@ func DefaultRecords(table string) []map[string]any {
 		return []map[string]any{{"solarSystemID": 30000142, "regionID": 10000002, "constellationID": 20000020, "name": map[string]string{"en": "Jita", "zh": "吉他"}}}
 	case "npcStations":
 		return []map[string]any{{"stationID": 60003760, "ownerID": 1000035, "solarSystemID": 30000142, "operationID": 14, "typeID": 52678}}
+	case "shipTreeGroups":
+		return []map[string]any{{"groupID": 4, "name": map[string]string{"en": "Corvette", "zh": "轻型护卫舰"},
+			"description": map[string]string{"en": "Starting ships given free of charge."}}}
+	case "accountingEntryTypes":
+		return []map[string]any{{"accountingEntryTypeID": 0, "name": map[string]string{"en": "Undefined", "zh": "未定义"}}}
+	case "metaGroups":
+		return []map[string]any{{"metaGroupID": 1, "name": map[string]string{"en": "Tech I", "zh": "一级科技"}}}
+	case "npcCharacters":
+		return []map[string]any{{"characterID": 3000001, "corporationID": 1, "name": map[string]string{"en": "Dame Hel", "zh": "达米·希尔"},
+			"description": "<b>Chief executive</b> of an NPC corporation."}}
 	default:
 		spec, _ := sde.Spec(table)
 		return []map[string]any{{spec.Key: 1, spec.NameField: map[string]string{"en": "Fixture " + spec.Kind}}}

@@ -206,3 +206,80 @@ func TestDimensionMismatchDiagnostic(t *testing.T) {
 		t.Fatal("dimension mismatch did not emit an actionable warning")
 	}
 }
+
+func TestLocalOllamaWithoutAPIKey(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/embeddings" || r.Header.Get("Authorization") != "" {
+			t.Error("local endpoint should work without an API key")
+		}
+		_, _ = w.Write([]byte(`{"data":[{"index":0,"embedding":[1,0,0]}]}`))
+	}))
+	defer server.Close()
+	cfg := config.Defaults().Embedding
+	cfg.Enabled, cfg.Endpoint, cfg.Model, cfg.Dimensions = true, server.URL+"/v1/embeddings", "local-model", 3
+	cfg.APIKeyEnv, cfg.APIKeyFile = "", ""
+	client, err := embedding.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Query(context.Background(), "private input"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestActionableSafeFailureLogs(t *testing.T) {
+	for _, test := range []struct {
+		status     int
+		body, want string
+	}{
+		{404, `{"error":"model 'private-model' not found; private-input private-token"}`, "model not found"},
+		{404, "private-input private-token", "endpoint not found"},
+		{401, "private-input private-token", "authentication/access rejected"},
+		{500, "private-input private-token", "embedding server error"},
+		{400, `{"error":"input length exceeds context length private-input"}`, "input exceeds model context"},
+		{200, `{"embeddings":[[1,0,0]]}`, "native embedding response"},
+	} {
+		t.Run(test.want, func(t *testing.T) {
+			var logs bytes.Buffer
+			old := slog.Default()
+			slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+			defer slog.SetDefault(old)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(test.status)
+				_, _ = w.Write([]byte(test.body))
+			}))
+			defer server.Close()
+			cfg := config.Defaults().Embedding
+			cfg.Enabled, cfg.Endpoint, cfg.Model, cfg.Dimensions = true, server.URL, "local", 3
+			client, err := embedding.New(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = client.Query(context.Background(), "private-input")
+			if err == nil || !strings.Contains(err.Error(), test.want) || !strings.Contains(logs.String(), test.want) {
+				t.Fatalf("missing actionable failure: %v", err)
+			}
+			for _, private := range []string{"private-model", "private-input", "private-token", server.URL} {
+				if strings.Contains(logs.String(), private) || strings.Contains(err.Error(), private) {
+					t.Fatal("diagnostics exposed private provider content")
+				}
+			}
+		})
+	}
+}
+
+func TestConnectionRefusedDiagnostic(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	endpoint := server.URL
+	server.Close()
+	cfg := config.Defaults().Embedding
+	cfg.Enabled, cfg.Endpoint, cfg.Model, cfg.Dimensions = true, endpoint, "local", 3
+	client, err := embedding.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Query(context.Background(), "private-input"); err == nil ||
+		!strings.Contains(err.Error(), "connection refused") || strings.Contains(err.Error(), endpoint) {
+		t.Fatalf("missing safe connection diagnosis: %v", err)
+	}
+}

@@ -5,7 +5,7 @@
 ```sh
 # Optional: use a separate, random local client key instead of an existing API key.
 export EVE_TRAN_DEBUG_API_KEY="$(openssl rand -hex 32)"
-docker compose --profile debug up -d --build debug
+docker compose --profile debug up -d --build debug adminer
 ```
 
 Open **http://127.0.0.1:8081/**. Enter the value of `EVE_TRAN_DEBUG_API_KEY`, or
@@ -26,6 +26,31 @@ and imports the configured glossaries. SDE synchronization follows `sde.enabled`
 Use **Refresh status** to inspect readiness and bootstrap without a model call.
 The workbench is server-rendered Go/HTML; it needs no JavaScript or external assets.
 
+### Inspect PostgreSQL
+
+Adminer is available only in the debug profile at **http://127.0.0.1:8083/**.
+phpMyAdmin cannot manage PostgreSQL; Adminer supports it.
+To add the database UI to an already running debug stack without restarting the
+translator:
+
+```sh
+docker compose --profile debug up -d adminer
+```
+
+Log in with:
+
+* System: **PostgreSQL**
+* Server: **db-debug**
+* Username: **eve_tran**
+* Password: **local-debug-only**
+* Database: **eve_tran**
+
+These are database credentials, not client or provider API keys. Override the UI
+port with `EVE_TRAN_DEBUG_DB_PORT`. No database port is published to the host.
+The UI can inspect or modify all debug database scopes; it does not enforce the
+translation API's per-client authorization. Keep it on localhost and be careful
+with SQL edits: database contents are derived indexes, not authoritative config.
+
 Each action requires the key again. No authentication cookies or browser storage
 are used. Invalid keys, cross-origin submissions, and oversized forms are rejected
 before calling a model. Existing user keys retain their original glossary scope.
@@ -39,26 +64,44 @@ After editing `config.yaml`, reload with
 Authentication errors appear in a collapsible banner and preserve source text
 and target language, but never echo the entered key.
 
-## Explicit embedding approval
+## Embedding configuration
 
-Debug mode **pauses embedding generation and query embeddings by default**, even
-if `embedding.enabled` is true in the real configuration. It uses lexical
-retrieval instead and displays `paid_embeddings_paused: true`. The real file is
-not changed.
+Debug mode follows `embedding.enabled` in `config.yaml`, just like the normal
+service. There is no separate approval switch or debug-only override.
+Set it to `true` to enable embedding bootstrap and semantic retrieval, or `false`
+for lexical retrieval. Reload configuration with SIGHUP after editing it.
 
-To approve paid embedding bootstrap and semantic retrieval:
-
-```sh
-EVE_TRAN_DEBUG_ALLOW_EMBEDDINGS=1 \
-  docker compose --profile debug up -d --build debug
-```
-
-This can index the entire selected SDE corpus and all configured merged glossary
+Enabling embeddings can index the entire selected SDE corpus and all configured merged glossary
 scopes. It is not limited to the text entered in the workbench, and can continue
 indexing in the background. Review the normal embedding budgets/provider costs
-first. The environment opt-in overrides the Compose profile's safe default.
+first. The former `EVE_TRAN_DEBUG_ALLOW_EMBEDDINGS` switch is no longer used.
 Translation and enabled reranking can still incur charges in lexical mode when
 you press **Translate & trace**; they are not automatically run by page/status loads.
+
+Follow embedding indexing progress with `docker compose --profile debug logs -f debug`.
+Each pass and batch logs `total`, `done`, `processing`, `remaining`, and `cached`,
+plus committed batches and elapsed milliseconds. Counts represent unique scoped
+vector inputs (not necessarily document rows); `done` includes cached inputs,
+and `remaining` excludes the currently processing batch. Only committed vectors
+count as done. Interrupted work stays pending for a later pass. Logs contain
+counts/index identifiers, never document text or credentials.
+
+### Local Ollama embeddings
+
+Use Ollama's **OpenAI-compatible** endpoint, for example
+`http://host.docker.internal:11434/v1/embeddings` from Docker Desktop.
+`localhost` inside the debug container refers to that container, not your host.
+The Ollama server must listen on an address reachable from the container.
+Use the installed Ollama model name and configure its actual embedding dimensions;
+do not retain a remote provider's model identifier or dimensions by accident.
+Set `embedding.api_key_env: ""` and `embedding.api_key_file: ""` for a server
+without authentication. No Authorization header is sent when both are empty.
+An explicitly configured credential source must still be readable/nonempty.
+
+Failures now log safe HTTP status/reason categories, connection/DNS/timeout errors,
+and vector-format/dimension problems. Raw provider bodies are not logged because
+they may echo private input. For detailed model-loading failures, inspect Ollama's
+own server logs.
 
 ## Per-request diagnostics
 
@@ -81,6 +124,14 @@ headers, SDK internals or all provider-specific fields. Cosine/fusion/rerank
 scores are retrieval signals, not translation-confidence scores. Costs appear
 only when the provider reports them; missing cost is not a claim of zero cost.
 Choose **Redacted JSON trace** for a JSON response instead of the HTML workbench.
+
+When reranking is enabled, all supplied candidates are scored before the output
+limit is applied. Entries scoring below their arithmetic mean are discarded;
+entries equal to the mean remain eligible, in descending score order, up to
+`top_n`. The trace reports `mean_score` and `dropped_below_mean`. Providers must
+return a score for every candidate; incomplete scores are rejected rather than
+silently computing a biased mean. Without reranking, this cutoff does not apply.
+This is a relative filter, not a guarantee that surviving entries are relevant.
 
 Traces are request-local, bounded to 128 events / roughly 1 MiB, with per-event
 limits and visible dropped/truncated notices. They are never written to the DB,
@@ -155,7 +206,7 @@ The debug page shows active settings. Listener/enabled changes require restart.
 ## Stop / security boundary
 
 ```sh
-docker compose --profile debug stop debug db-debug
+docker compose --profile debug stop debug adminer db-debug
 ```
 
 Do not run `down -v` to clean up: that can destroy unrelated persistent data.

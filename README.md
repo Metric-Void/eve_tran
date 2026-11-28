@@ -68,8 +68,8 @@ docker compose --profile debug up -d --build debug
 ```
 
 Open **http://127.0.0.1:8081/** and use a configured client API key (not a provider
-key). Debug mode pauses paid embeddings by default. See [debugging](docs/debugging.md)
-for a temporary debug-only key, explicit embedding approval, trace privacy, and
+key). Embeddings follow `embedding.enabled` in `config.yaml`. See [debugging](docs/debugging.md)
+for a temporary debug-only key, embedding configuration, trace privacy, and
 provider-specific reasoning settings.
 
 ```sh

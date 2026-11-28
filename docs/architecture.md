@@ -92,7 +92,10 @@ Target database records include:
 Build compact translation/concept documents, not arbitrary windows of entire tables.
 Keep all available language values. Initially index types,
 groups, categories, market groups, systems, constellations, regions, factions,
-and NPC corporations. Source IDs and relationships exist **only during ingestion**
+and NPC corporations, plus ship tree groups, accounting entry types
+(`accountingEntryTypes`, not `accountingEntityTypes`), meta groups, and NPC
+characters. NPC character descriptions are plain text; other selected tables
+use localized description maps. Source IDs and relationships exist **only during ingestion**
 to flatten context such as “Item group: Battleship. Item category: Ship.” They
 are not stored as game identities or edges, and there is no canonical-ID lookup
 tool. Document hashes are internal search identities, not EVE IDs. NPC stations

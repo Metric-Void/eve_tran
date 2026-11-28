@@ -1,8 +1,10 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +17,68 @@ import (
 	"eve-tran/internal/glossary"
 	"eve-tran/internal/sdetest"
 )
+
+func TestEmbeddingProgressLogs(t *testing.T) {
+	store := testStore(t)
+	terms, _ := fixtures(t)
+	ctx := context.Background()
+	if err := store.Import(ctx, terms, []string{"alice", "bob"}); err != nil {
+		t.Fatal(err)
+	}
+	f := embeddingtest.New()
+	defer f.Close()
+	cfg := f.Config()
+	cfg.BatchSize = 1
+	client, err := embedding.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	defer slog.SetDefault(old)
+	f.FailAt.Store(2)
+	if _, err := store.IndexEmbeddings(ctx, client, terms.Revision, "", 100); err == nil {
+		t.Fatal("expected fixture failure")
+	}
+	f.FailAt.Store(0)
+	if _, err := store.IndexEmbeddings(ctx, client, terms.Revision, "", 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.IndexEmbeddings(ctx, client, terms.Revision, "", 100); err != nil {
+		t.Fatal(err)
+	}
+	before := logs.Len()
+	if _, err := store.IndexEmbeddings(ctx, client, terms.Revision, "", 100); err != nil || logs.Len() != before {
+		t.Fatal("complete cached index must not repeatedly log indexing work")
+	}
+	seen := map[string]bool{}
+	decoder := json.NewDecoder(&logs)
+	for decoder.More() {
+		var event struct {
+			Message                                    string `json:"msg"`
+			Total, Done, Processing, Remaining, Cached int
+		}
+		if err := decoder.Decode(&event); err != nil {
+			t.Fatal(err)
+		}
+		if event.Total != event.Done+event.Processing+event.Remaining ||
+			event.Done < 0 || event.Processing < 0 || event.Remaining < 0 {
+			t.Fatalf("inconsistent indexing counts: %+v", event)
+		}
+		seen[event.Message] = true
+		if event.Message == "embedding indexing complete" && (event.Done != event.Total || event.Processing != 0 || event.Remaining != 0 || event.Cached == 0) {
+			t.Fatalf("completion/resume counts wrong: %+v", event)
+		}
+	}
+	for _, message := range []string{"embedding indexing started", "embedding batch processing",
+		"embedding batch committed", "embedding indexing interrupted; uncommitted inputs remain pending",
+		"embedding indexing paused at batch budget; will resume", "embedding indexing complete"} {
+		if !seen[message] {
+			t.Errorf("missing progress log: %s", message)
+		}
+	}
+}
 
 func TestEmbeddingResumeReuseAndImmutableMembership(t *testing.T) {
 	store := testStore(t)

@@ -38,6 +38,7 @@ func main() {
 		return
 	}
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	slog.SetDefault(logger)
 	if err := run(*path, logger); err != nil {
 		logger.Error("service stopped", "error", err)
 		os.Exit(1)
@@ -104,7 +105,7 @@ func run(path string, logger *slog.Logger) error {
 			BaseContext: func(net.Listener) context.Context { return ctx },
 		})
 		logger.Warn("local debug interface enabled; authenticated traces contain private text",
-			"address", settings.Address, "embedding_generation_paused", settings.EmbeddingsPaused)
+			"address", settings.Address)
 	}
 	defer func() {
 		stop()

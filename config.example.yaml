@@ -54,7 +54,7 @@ database:
 sde:
   enabled: false
   manifest_url: "https://sde.evetech.net/tranquility/latest/"
-  tables: [types, groups, categories, marketGroups, mapSolarSystems, mapConstellations, mapRegions, factions, npcCorporations]
+  tables: [types, groups, categories, marketGroups, mapSolarSystems, mapConstellations, mapRegions, factions, npcCorporations, shipTreeGroups, accountingEntryTypes, metaGroups, npcCharacters]
   poll_interval: 1h
   request_timeout: 2m
   sync_timeout: 15m
@@ -99,4 +99,3 @@ debug:
   enabled: false
   address: "127.0.0.1:8081"
   allow_non_loopback: false
-  allow_paid_embeddings: false

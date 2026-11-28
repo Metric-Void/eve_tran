@@ -24,6 +24,27 @@ func fixtureClient(t *testing.T, fixture *sdetest.Fixture, tables ...string) *sd
 	return client
 }
 
+func TestAdditionalSDETablesAreRetrievable(t *testing.T) {
+	store := testStore(t)
+	tables := []string{"shipTreeGroups", "accountingEntryTypes", "metaGroups", "npcCharacters"}
+	fixture := sdetest.New(tables...)
+	defer fixture.Close()
+	state, err := store.SyncSDE(context.Background(), fixtureClient(t, fixture, tables...))
+	if err != nil || state.Documents != 4 || state.UpdatedTables != 4 {
+		t.Fatalf("additional table import: %#v %v", state, err)
+	}
+	for _, name := range []string{"轻型护卫舰", "未定义", "一级科技", "达米·希尔"} {
+		docs, err := store.SearchSDE(context.Background(), state.Generation, name, 10)
+		found := false
+		for _, doc := range docs {
+			found = found || doc.Names["zh"] == name
+		}
+		if err != nil || !found {
+			t.Fatalf("new localized entry not retrievable: %s %v", name, err)
+		}
+	}
+}
+
 func TestSDEFlattenReuseDependenciesDeletionAndPinning(t *testing.T) {
 	store := testStore(t)
 	ctx := context.Background()

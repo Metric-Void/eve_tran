@@ -64,11 +64,9 @@ type LLM struct {
 }
 
 type Debug struct {
-	Enabled             bool   `yaml:"enabled"`
-	Address             string `yaml:"address"`
-	AllowNonLoopback    bool   `yaml:"allow_non_loopback"`
-	AllowPaidEmbeddings bool   `yaml:"allow_paid_embeddings"`
-	EmbeddingsPaused    bool   `yaml:"-"`
+	Enabled          bool   `yaml:"enabled"`
+	Address          string `yaml:"address"`
+	AllowNonLoopback bool   `yaml:"allow_non_loopback"`
 }
 
 type Reasoning struct {
@@ -268,7 +266,6 @@ func Load(path string) (Config, error) {
 	for name, target := range map[string]*bool{
 		"EVE_TRAN_DEBUG":                   &cfg.Debug.Enabled,
 		"EVE_TRAN_DEBUG_ALLOW_NONLOOPBACK": &cfg.Debug.AllowNonLoopback,
-		"EVE_TRAN_DEBUG_ALLOW_EMBEDDINGS":  &cfg.Debug.AllowPaidEmbeddings,
 	} {
 		if value, present := os.LookupEnv(name); present {
 			switch strings.ToLower(value) {
@@ -285,13 +282,6 @@ func Load(path string) (Config, error) {
 		cfg.Debug.Address = value
 	}
 	if cfg.Debug.Enabled {
-		if cfg.Embedding.Enabled && !cfg.Debug.AllowPaidEmbeddings {
-			if err := cfg.Embedding.Validate(); err != nil {
-				return cfg, err
-			}
-			cfg.Debug.EmbeddingsPaused = true
-			cfg.Embedding.Enabled = false // Explicit safe debug override; real file remains untouched.
-		}
 		if token := os.Getenv("EVE_TRAN_DEBUG_API_KEY"); token != "" {
 			if len(token) < 32 || len(token) > 512 || strings.ContainsAny(token, "\r\n") {
 				return cfg, errors.New("debug API key must contain 32–512 single-line bytes")

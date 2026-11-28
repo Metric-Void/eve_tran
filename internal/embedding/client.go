@@ -139,6 +139,8 @@ func (c *Client) EmbedStrings(ctx context.Context, texts []string, opts ...eino.
 		event := map[string]any{"model": c.cfg.Model, "dimensions": c.cfg.Dimensions, "count": len(texts), "duration_ms": time.Since(start).Milliseconds(), "failed": err != nil}
 		if err != nil {
 			event["error"] = err.Error()
+			slog.WarnContext(ctx, "embedding request failed", "error", err.Error(),
+				"inputs", len(texts), "duration_ms", time.Since(start).Milliseconds())
 		}
 		debugtrace.Add(ctx, "embedding.result", event)
 	}()
@@ -181,12 +183,12 @@ func (c *Client) EmbedStrings(ctx context.Context, texts []string, opts ...eino.
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, errors.New("embedding request failed or timed out")
+		return nil, transportError(err)
 	}
 	defer response.Body.Close()
 	debugtrace.Add(ctx, "embedding.http", map[string]any{"status": response.StatusCode})
 	if response.StatusCode != http.StatusOK {
-		return nil, errors.New("embedding endpoint rejected the request")
+		return nil, endpointError(response)
 	}
 	const maxResponse = 8 << 20
 	data, err := io.ReadAll(io.LimitReader(response.Body, maxResponse+1))
@@ -213,7 +215,18 @@ func (c *Client) EmbedStrings(ctx context.Context, texts []string, opts ...eino.
 		}
 		debugtrace.Add(ctx, "embedding.usage", numbers)
 	}
-	if err := json.Unmarshal(data, &output); err != nil || len(output.Data) != len(texts) {
+	if err := json.Unmarshal(data, &output); err != nil {
+		return nil, errors.New("embedding endpoint returned invalid JSON; check the OpenAI-compatible /v1/embeddings endpoint")
+	}
+	if len(output.Data) != len(texts) {
+		var native struct {
+			Embeddings json.RawMessage `json:"embeddings"`
+			Embedding  json.RawMessage `json:"embedding"`
+		}
+		_ = json.Unmarshal(data, &native)
+		if len(native.Embeddings) != 0 || len(native.Embedding) != 0 {
+			return nil, errors.New("embedding endpoint returned a native embedding response; use Ollama's OpenAI-compatible /v1/embeddings endpoint, not /api/embed or /api/embeddings")
+		}
 		return nil, errors.New("embedding endpoint returned an invalid vector count")
 	}
 	out := make([][]float64, len(texts))

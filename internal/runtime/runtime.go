@@ -138,7 +138,7 @@ func (s *Snapshot) DebugStatus(ctx context.Context, scope string) map[string]any
 		"glossary_generation": s.Glossary.Revision, "glossary_entries": len(s.Glossary.ForScope(scope)),
 		"sde_release": s.sdeState.Release, "sde_pending_release": s.sdeTarget.Release,
 		"awaiting_sde": s.AwaitingSDE(), "awaiting_embeddings": s.AwaitingEmbeddings(),
-		"paid_embeddings_paused": s.Debug.EmbeddingsPaused, "provider_enabled": s.Translator != nil}
+		"provider_enabled": s.Translator != nil}
 	status["embedding"] = map[string]any{"model": s.embeddingSettings.Model, "dimensions": s.embeddingSettings.Dimensions, "enabled": s.embedder != nil}
 	if s.database != nil {
 		status["database_ready"] = s.database.Ping(ctx) == nil
@@ -458,5 +458,8 @@ func (s *Store) refreshEmbeddings(ctx context.Context, client *embedding.Client,
 	next := *current
 	next.index, next.sdeState = state, target
 	s.current.Store(&next)
+	if current.index.ID != state.ID || !current.index.Complete {
+		slog.Info("complete embedding index activated", "index_id", state.ID)
+	}
 	return false
 }

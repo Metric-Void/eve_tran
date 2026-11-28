@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"time"
 
 	"eve-tran/internal/debugtrace"
@@ -120,6 +121,35 @@ func (s *Store) IndexEmbeddings(ctx context.Context, client *embedding.Client, g
 	if err := tx.Commit(ctx); err != nil {
 		return result, err
 	}
+	// Count unique scoped vector inputs, not manifest rows: multiple documents
+	// can share a cached vector. Use the locked connection, not another pool slot.
+	var total, done int
+	if err := connection.QueryRow(ctx, `SELECT count(*),count(c.content_hash)
+		FROM (SELECT DISTINCT scope,content_hash FROM embedding_index_documents WHERE index_id=$1) m
+		LEFT JOIN embedding_cache c ON c.profile=$2 AND c.scope=m.scope AND c.content_hash=m.content_hash`,
+		result.ID, profile.ID).Scan(&total, &done); err != nil {
+		return result, err
+	}
+	started, cached := time.Now(), done
+	logProgress := func(message string, processing int, warn bool) {
+		args := []any{"index_id", result.ID, "total", total, "done", done,
+			"processing", processing, "remaining", total - done - processing,
+			"cached", cached, "embedded_this_pass", result.Embedded,
+			"batches", result.Batches, "elapsed_ms", time.Since(started).Milliseconds()}
+		if warn {
+			slog.WarnContext(ctx, message, args...)
+		} else {
+			slog.InfoContext(ctx, message, args...)
+		}
+	}
+	logProgress("embedding indexing started", 0, false)
+	finished := false
+	defer func() {
+		if !finished {
+			// Failed/cancelled batches are not committed and remain pending.
+			logProgress("embedding indexing interrupted; uncommitted inputs remain pending", 0, true)
+		}
+	}()
 	// Each provider request contains at most one scope. In particular, private
 	// user records never share a request or cache key with another user's records.
 	for batch := 0; batch < maxBatches; batch++ {
@@ -177,6 +207,7 @@ func (s *Store) IndexEmbeddings(ctx context.Context, client *embedding.Client, g
 		if len(texts) == 0 {
 			return result, errors.New("embedding manifest has an unresolved document")
 		}
+		logProgress("embedding batch processing", len(texts), false)
 		vectors, err := client.Vectors(ctx, texts)
 		if err != nil {
 			return result, err
@@ -201,6 +232,8 @@ func (s *Store) IndexEmbeddings(ctx context.Context, client *embedding.Client, g
 		}
 		result.Batches++
 		result.Embedded += len(vectors)
+		done += len(vectors)
+		logProgress("embedding batch committed", 0, false)
 	}
 	_, err = connection.Exec(ctx, `UPDATE embedding_indexes i SET complete=true,completed_at=now()
 		WHERE i.index_id=$1 AND NOT i.complete AND NOT EXISTS(
@@ -211,6 +244,14 @@ func (s *Store) IndexEmbeddings(ctx context.Context, client *embedding.Client, g
 	}
 	err = connection.QueryRow(ctx, `SELECT complete FROM embedding_indexes WHERE index_id=$1`, result.ID).Scan(&result.Complete)
 	result.Pending = !result.Complete
+	if err == nil {
+		finished = true
+		if result.Complete {
+			logProgress("embedding indexing complete", 0, false)
+		} else {
+			logProgress("embedding indexing paused at batch budget; will resume", 0, false)
+		}
+	}
 	return result, err
 }
 

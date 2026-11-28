@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"sort"
 	"time"
 	"unicode/utf8"
 
@@ -74,7 +75,7 @@ func (c *Client) Rerank(ctx context.Context, query string, docs []glossary.Term,
 		Query     string   `json:"query"`
 		Documents []string `json:"documents"`
 		TopN      int      `json:"top_n"`
-	}{c.settings.Model, query, documents, topN})
+	}{c.settings.Model, query, documents, len(docs)})
 	if err != nil {
 		return nil, err
 	}
@@ -108,19 +109,43 @@ func (c *Client) Rerank(ctx context.Context, query string, docs []glossary.Term,
 			Score *float64 `json:"relevance_score"`
 		} `json:"results"`
 	}
-	if err := json.Unmarshal(data, &output); err != nil || len(output.Results) == 0 || len(output.Results) > topN {
+	if err := json.Unmarshal(data, &output); err != nil || len(output.Results) != len(docs) {
 		return nil, errors.New("rerank endpoint returned invalid results")
 	}
 	seen := map[int]bool{}
 	ordered := make([]glossary.Term, 0, len(output.Results))
+	mean, compensation := 0.0, 0.0
+	minScore, maxScore := math.Inf(1), math.Inf(-1)
 	for _, result := range output.Results {
 		if result.Index == nil || result.Score == nil || *result.Index < 0 || *result.Index >= len(docs) ||
 			seen[*result.Index] || math.IsInf(*result.Score, 0) || math.IsNaN(*result.Score) {
 			return nil, errors.New("rerank endpoint returned invalid indices or scores")
 		}
 		seen[*result.Index] = true
-		ordered = append(ordered, docs[*result.Index])
+		// Divide before summing to avoid overflowing on finite large scores.
+		value := *result.Score/float64(len(output.Results)) - compensation
+		next := mean + value
+		compensation = (next - mean) - value
+		mean = next
+		minScore = min(minScore, *result.Score)
+		maxScore = max(maxScore, *result.Score)
 	}
-	debugtrace.Add(ctx, "rerank.scores", map[string]any{"model": c.settings.Model, "scores": output.Results, "documents": ordered, "duration_ms": time.Since(start).Milliseconds()})
+	// Rounding must not put the mean outside the range (notably equal scores).
+	mean = max(minScore, min(maxScore, mean))
+	sort.SliceStable(output.Results, func(i, j int) bool {
+		return *output.Results[i].Score > *output.Results[j].Score
+	})
+	belowMean := 0
+	for _, result := range output.Results {
+		if *result.Score < mean {
+			belowMean++
+			continue
+		}
+		if len(ordered) < topN {
+			ordered = append(ordered, docs[*result.Index])
+		}
+	}
+	debugtrace.Add(ctx, "rerank.scores", map[string]any{"model": c.settings.Model, "scores": output.Results,
+		"mean_score": mean, "dropped_below_mean": belowMean, "documents": ordered, "duration_ms": time.Since(start).Milliseconds()})
 	return ordered, nil
 }

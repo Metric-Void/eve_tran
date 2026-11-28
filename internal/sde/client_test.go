@@ -17,6 +17,52 @@ func options(url string, tables ...string) sde.Options {
 	return sde.Options{ManifestURL: url, Tables: tables, RequestTimeout: time.Second, MaxTableBytes: 1 << 20, MaxRecords: 100}
 }
 
+func TestAdditionalLocalizedTables(t *testing.T) {
+	tables := []string{"shipTreeGroups", "accountingEntryTypes", "metaGroups", "npcCharacters", "npcCorporations"}
+	fixture := sdetest.New(tables...)
+	defer fixture.Close()
+	client, err := sde.NewClient(options(fixture.URL(), tables...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, _, _, err := client.FetchManifest(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dictionary := sde.Dictionary{}
+	for _, table := range client.Tables() {
+		count, _, err := client.StreamTable(context.Background(), manifest, table, func(record sde.Record) error {
+			dictionary.Remember(table, record)
+			doc := sde.Flatten(table, record, dictionary)
+			if !record.Searchable || doc.Names["en"] == "" || !strings.HasPrefix(doc.Context, "EVE ") {
+				t.Fatalf("missing localized translation document for %s", table)
+			}
+			if table == "npcCharacters" && (!strings.Contains(doc.Context, "Chief executive") ||
+				!strings.Contains(doc.Context, "NPC corporation: Fixture NPC corporation.") ||
+				strings.Contains(doc.Context, "<b>")) {
+				t.Fatalf("NPC character description/context malformed: %s", doc.Context)
+			}
+			raw, _ := json.Marshal(doc)
+			if strings.Contains(string(raw), "characterID") || strings.Contains(string(raw), "corporationID") {
+				t.Fatal("flat translation document retained game relationships")
+			}
+			return nil
+		})
+		if err != nil || count != 1 {
+			t.Fatalf("%s streaming: count=%d err=%v", table, count, err)
+		}
+	}
+	for _, table := range tables[:4] {
+		found := false
+		for _, name := range sde.DefaultTables() {
+			found = found || name == table
+		}
+		if !found {
+			t.Fatalf("%s not included by default", table)
+		}
+	}
+}
+
 func TestManifestETagAndStreaming(t *testing.T) {
 	fixture := sdetest.New("types")
 	defer fixture.Close()

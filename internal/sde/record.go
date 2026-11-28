@@ -25,16 +25,20 @@ type TableSpec struct {
 }
 
 var tableSpecs = map[string]TableSpec{
-	"types":             {"type", "typeID", "name"},
-	"groups":            {"item group", "groupID", "name"},
-	"categories":        {"item category", "categoryID", "name"},
-	"marketGroups":      {"market group", "marketGroupID", "name"},
-	"mapSolarSystems":   {"solar system", "solarSystemID", "name"},
-	"mapConstellations": {"constellation", "constellationID", "name"},
-	"mapRegions":        {"region", "regionID", "name"},
-	"factions":          {"faction", "factionID", "name"},
-	"npcCorporations":   {"NPC corporation", "corporationID", "name"},
-	"stationOperations": {"station operation", "operationID", "operationName"},
+	"types":                {"type", "typeID", "name"},
+	"groups":               {"item group", "groupID", "name"},
+	"categories":           {"item category", "categoryID", "name"},
+	"marketGroups":         {"market group", "marketGroupID", "name"},
+	"mapSolarSystems":      {"solar system", "solarSystemID", "name"},
+	"mapConstellations":    {"constellation", "constellationID", "name"},
+	"mapRegions":           {"region", "regionID", "name"},
+	"factions":             {"faction", "factionID", "name"},
+	"npcCorporations":      {"NPC corporation", "corporationID", "name"},
+	"stationOperations":    {"station operation", "operationID", "operationName"},
+	"shipTreeGroups":       {"ship tree group", "groupID", "name"},
+	"accountingEntryTypes": {"accounting entry type", "accountingEntryTypeID", "name"},
+	"metaGroups":           {"meta group", "metaGroupID", "name"},
+	"npcCharacters":        {"NPC character", "characterID", "name"},
 }
 
 var dependencies = map[string][]string{
@@ -44,6 +48,7 @@ var dependencies = map[string][]string{
 	"mapConstellations": {"mapRegions", "factions"},
 	"mapSolarSystems":   {"mapConstellations", "mapRegions", "factions"},
 	"npcCorporations":   {"factions", "mapSolarSystems"},
+	"npcCharacters":     {"npcCorporations"},
 }
 
 func Spec(table string) (TableSpec, bool) {
@@ -55,6 +60,7 @@ func DefaultTables() []string {
 	return []string{
 		"types", "groups", "categories", "marketGroups", "mapSolarSystems",
 		"mapConstellations", "mapRegions", "factions", "npcCorporations",
+		"shipTreeGroups", "accountingEntryTypes", "metaGroups", "npcCharacters",
 	}
 }
 
@@ -198,17 +204,26 @@ func Normalize(table string, raw []byte) (Record, error) {
 		}
 	}
 	if description, ok := input["description"]; ok {
-		var localized map[string]string
-		if err := json.Unmarshal(description, &localized); err != nil {
-			return Record{}, errors.New("SDE description must be a localization map")
+		if table == "npcCharacters" {
+			var text string
+			if err := json.Unmarshal(description, &text); err != nil {
+				return Record{}, errors.New("NPC character description must be plain text")
+			}
+			record.Description = PlainText(text, 1000)
+		} else {
+			var localized map[string]string
+			if err := json.Unmarshal(description, &localized); err != nil {
+				return Record{}, errors.New("SDE description must be a localization map")
+			}
+			record.Description = PlainText(localized["en"], 1000)
 		}
-		record.Description = PlainText(localized["en"], 1000)
 	}
 	record.Links = map[string]string{}
 	for field, parentTable := range map[string]string{
 		"groupID": "groups", "categoryID": "categories", "marketGroupID": "marketGroups",
 		"factionID": "factions", "solarSystemID": "mapSolarSystems",
 		"constellationID": "mapConstellations", "regionID": "mapRegions",
+		"corporationID": "npcCorporations",
 	} {
 		if field == spec.Key {
 			continue
@@ -262,6 +277,7 @@ func Flatten(table string, record Record, dictionary Dictionary) Document {
 		{"groupID", "Item group"}, {"categoryID", "Item category"}, {"marketGroupID", "Market group"},
 		{"factionID", "Faction"}, {"solarSystemID", "Solar system"},
 		{"constellationID", "Constellation"}, {"regionID", "Region"},
+		{"corporationID", "NPC corporation"},
 	} {
 		if parent, ok := lookup(links[field.key]); ok && parent.Names["en"] != "" {
 			parts = append(parts, field.label+": "+parent.Names["en"]+".")
