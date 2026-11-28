@@ -115,6 +115,10 @@ class Dictionary:
                 self.automaton.add_word(text, (text, ids))
         self.automaton.make_automaton()
         self.exact_name = {text: ids for text, ids in self.by_text.items()}
+        self.public_english: dict[str, list[int]] = collections.defaultdict(list)
+        for i, entry in enumerate(entries):
+            if entry.table != "glossary" and entry.names.get("en"):
+                self.public_english[normalized(entry.names["en"])].append(i)
 
     def add(self, name: Name) -> None:
         if not name.text:
@@ -155,8 +159,13 @@ class Dictionary:
                 # Generic prefix completion, no domain-specific suffix list.
                 score = len(text) / len(alias) if alias.startswith(text) else 0.0
             elif method == "fuzzy":
-                prefix = len(text) / len(alias) if alias.startswith(text) else 0.0
-                edit = Levenshtein.normalized_similarity(text, alias)
+                ratio = len(text) / len(alias)
+                prefix = 0.8 + 0.1 * ratio if alias.startswith(text) and ratio >= 0.5 else 0.0
+                # Do not substitute a character in two-character Chinese words.
+                # Such a correction is too ambiguous to distinguish from prose.
+                edit = Levenshtein.normalized_similarity(text, alias) if len(text) >= 4 else 0.0
+                if edit < 0.8:
+                    edit = 0.0
                 score = max(prefix, edit)
             else:
                 raise ValueError(method)
@@ -181,7 +190,22 @@ class Dictionary:
                          "candidates": [(entry, 1.0, alias) for entry in grouped]})
         # Keep distinct senses for the same span, but prefer longer overlapping
         # spans. This is candidate segmentation, not an automatic substitution.
-        return longest_nonoverlap(hits)
+        return self.expand_glossary(longest_nonoverlap(hits))
+
+    def expand_glossary(self, hits: list[dict]) -> list[dict]:
+        for hit in hits:
+            seen = {candidate[0] for candidate in hit["candidates"]}
+            expanded = list(hit["candidates"])
+            for i, score, _ in hit["candidates"]:
+                entry = self.entries[i]
+                if entry.table != "glossary":
+                    continue
+                for official in self.public_english.get(normalized(entry.names.get("en", "")), []):
+                    if official not in seen:
+                        seen.add(official)
+                        expanded.append((official, score, entry.names["en"]))
+            hit["candidates"] = expanded
+        return hits
 
     def retrieve(self, text: str, fuzzy: bool, top: int, threshold: float, global_limit: int | None = None) -> list[dict]:
         text = normalized(text)

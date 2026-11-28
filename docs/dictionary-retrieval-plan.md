@@ -15,7 +15,7 @@ explicitly for an experiment. No EVE-specific suffix or ship-name rules.
 ## Milestones
 
 - [x] P0: record this plan and checkpoint the existing workspace.
-- [ ] P1: run reproducible Python/uv comparisons on the actual SDE/glossary.
+- [x] P1: run reproducible Python/uv comparisons on the actual SDE/glossary.
   Compare exact span matching, prefix/subsequence completion, edit distance,
   sentence vectors and known-mention vectors. Include all three examples,
   a long paragraph containing at least 72 terms, typos, exact cosmetics,
@@ -77,3 +77,22 @@ explicitly for an experiment. No EVE-specific suffix or ship-name rules.
 Recorded the agreed dictionary-first design. Existing embedding/heuristic
 experiments and pre-existing sampling changes are preserved in the baseline
 checkpoint. Python bytecode/cache files are excluded.
+
+### P1
+
+Read-only prototypes over 52,064 current entries (104,051 Chinese/English name
+rows including glossary slang): dictionary exact+generic prefix/edit matching
+recovers 3/3 first-example targets and 5/5 order targets. The fleet example
+recovers 2/5 before adding explicit aliases. Aho–Corasick exact matching covers
+72/72 official names in a synthetic long paragraph; a flat 20-candidate budget
+covers only 20/72. Targeted timings: roughly 3–4 ms for the first two examples,
+64 ms for the fleet example, 2 ms for long exact matching, and 461 ms to build
+the Python index. These are local measurements, not a general benchmark.
+
+For comparison, current full-sentence compact-vector retrieval covered 2/3, 3/5
+and 0/5 targets at 40 results. Initial pure edit matching at short CJK lengths
+created incorrect spans such as `台风进`; revised prototype uses generic prefix
+completion for short names and reserves edit substitutions for longer spans.
+No new aliases were written to the real glossary. Reproducers and test cases
+are in `experiments/retrieval/termbase.py` and `termbase_cases.json`; private
+raw reports remain in ignored `.cache/`.
