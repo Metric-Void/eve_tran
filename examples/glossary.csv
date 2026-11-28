@@ -1,0 +1,4 @@
+"id","en","fr","zh","slang","entity_ref","policy","context"
+"raven_ship","Raven","Raven","乌鸦级","乌鸦","type:638","prefer","Caldari battleship, not the bird. Use the shortened Chinese slang only in informal fleet chat."
+"jita","Jita","Jita","吉他","","solar_system:30000142","prefer","Solar system, not a musical instrument"
+"cyno","cyno","","诱导","开cyno","","prefer","Fleet shorthand for a cynosural field or beacon. The mixed-language slang describes activating a cyno; use only in informal activation commands."

@@ -1,0 +1,7 @@
+/config.yaml
+/eve-tran
+/coverage.out
+.env
+*.env
+/secrets/
+.DS_Store

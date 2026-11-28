@@ -1,0 +1,60 @@
+server:
+  address: "127.0.0.1:8080"
+  max_body_bytes: 65536
+
+# SHA-256 hex digests of randomly generated client keys; never plaintext keys.
+# Add at least one key before invoking /v1/translate.
+api_keys: []
+# - id: alice
+#   sha256: "<64 hexadecimal characters>"
+#   scope: alice
+
+glossaries:
+  shared: "examples/glossary.csv"
+# alice: "glossaries/alice.csv"
+
+llm:
+  enabled: false
+  driver: openai
+  base_url: "https://api.openai.com/v1"
+  api_key_env: OPENAI_API_KEY
+  model: ""
+  auth_mode: api_key
+  timeout: 45s
+  max_output_tokens: 4096
+  max_tool_rounds: 3
+  max_tool_calls: 6
+  output_strategy: native_json_schema
+  # Set terminal_tool for tool-capable models without native JSON Schema.
+  # Repairs are opt-in: each attempt can incur another model request.
+  output_repair_attempts: 0
+  headers: {}
+  extra_body: {}
+
+# Compose supplies EVE_TRAN_DATABASE_URL and automatically enables the database.
+database:
+  enabled: false
+  url_env: EVE_TRAN_DATABASE_URL
+  connect_timeout: 10s
+
+# Translation-only SDE ingestion; requires the database. No model calls.
+sde:
+  enabled: false
+  manifest_url: "https://sde.evetech.net/tranquility/latest/"
+  tables: [types, groups, categories, marketGroups, mapSolarSystems, mapConstellations, mapRegions, factions, npcCorporations]
+  poll_interval: 1h
+  request_timeout: 2m
+  sync_timeout: 15m
+  max_table_bytes: 536870912
+  max_records: 500000
+
+# Independent Cohere-compatible POST endpoint; no calls when disabled.
+rerank:
+  enabled: false
+  endpoint: ""
+  model: ""
+  api_key_env: ""
+  # api_key_file: "secrets/rerank-key"
+  timeout: 5s
+  candidate_limit: 40
+  top_n: 20

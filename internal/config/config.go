@@ -1,0 +1,329 @@
+package config
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"eve-tran/internal/sde"
+
+	"gopkg.in/yaml.v3"
+)
+
+type Config struct {
+	Server     Server            `yaml:"server"`
+	APIKeys    []APIKey          `yaml:"api_keys"`
+	Glossaries map[string]string `yaml:"glossaries"`
+	LLM        LLM               `yaml:"llm"`
+	Database   Database          `yaml:"database"`
+	Rerank     Rerank            `yaml:"rerank"`
+	SDE        SDE               `yaml:"sde"`
+}
+
+type Server struct {
+	Address      string `yaml:"address"`
+	MaxBodyBytes int64  `yaml:"max_body_bytes"`
+}
+
+type APIKey struct {
+	ID     string `yaml:"id"`
+	SHA256 string `yaml:"sha256"`
+	Scope  string `yaml:"scope"`
+}
+
+type LLM struct {
+	Enabled              bool              `yaml:"enabled"`
+	Driver               string            `yaml:"driver"`
+	BaseURL              string            `yaml:"base_url"`
+	APIKeyEnv            string            `yaml:"api_key_env"`
+	APIKeyFile           string            `yaml:"api_key_file"`
+	Model                string            `yaml:"model"`
+	AuthMode             string            `yaml:"auth_mode"`
+	Timeout              time.Duration     `yaml:"timeout"`
+	MaxOutputTokens      int               `yaml:"max_output_tokens"`
+	MaxToolRounds        int               `yaml:"max_tool_rounds"`
+	MaxToolCalls         int               `yaml:"max_tool_calls"`
+	OutputStrategy       string            `yaml:"output_strategy"`
+	OutputRepairAttempts int               `yaml:"output_repair_attempts"`
+	Headers              map[string]string `yaml:"headers"`
+	ExtraBody            map[string]any    `yaml:"extra_body"`
+}
+
+type Database struct {
+	Enabled        bool          `yaml:"enabled"`
+	URLEnv         string        `yaml:"url_env"`
+	ConnectTimeout time.Duration `yaml:"connect_timeout"`
+}
+
+type Rerank struct {
+	Enabled        bool          `yaml:"enabled"`
+	Endpoint       string        `yaml:"endpoint"`
+	APIKeyEnv      string        `yaml:"api_key_env"`
+	APIKeyFile     string        `yaml:"api_key_file"`
+	Model          string        `yaml:"model"`
+	Timeout        time.Duration `yaml:"timeout"`
+	CandidateLimit int           `yaml:"candidate_limit"`
+	TopN           int           `yaml:"top_n"`
+}
+
+type SDE struct {
+	Enabled        bool          `yaml:"enabled"`
+	ManifestURL    string        `yaml:"manifest_url"`
+	Tables         []string      `yaml:"tables"`
+	PollInterval   time.Duration `yaml:"poll_interval"`
+	RequestTimeout time.Duration `yaml:"request_timeout"`
+	SyncTimeout    time.Duration `yaml:"sync_timeout"`
+	MaxTableBytes  int64         `yaml:"max_table_bytes"`
+	MaxRecords     int           `yaml:"max_records"`
+}
+
+func (c SDE) Options() sde.Options {
+	return sde.Options{
+		ManifestURL: c.ManifestURL, Tables: c.Tables, RequestTimeout: c.RequestTimeout,
+		MaxTableBytes: c.MaxTableBytes, MaxRecords: c.MaxRecords,
+	}
+}
+
+func (c SDE) Validate() error {
+	if c.PollInterval < time.Minute || c.PollInterval > 24*time.Hour ||
+		c.SyncTimeout <= 0 || c.SyncTimeout > 30*time.Minute {
+		return errors.New("SDE polling must be 1m–24h and synchronization timeout must be 0–30m")
+	}
+	_, err := sde.NewClient(c.Options())
+	return err
+}
+
+var scopePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
+var envPattern = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
+
+func Defaults() Config {
+	return Config{
+		Server:     Server{Address: "127.0.0.1:8080", MaxBodyBytes: 65536},
+		Glossaries: map[string]string{},
+		Database:   Database{URLEnv: "EVE_TRAN_DATABASE_URL", ConnectTimeout: 10 * time.Second},
+		Rerank:     Rerank{Timeout: 5 * time.Second, CandidateLimit: 40, TopN: 20},
+		SDE: SDE{
+			ManifestURL: "https://sde.evetech.net/tranquility/latest/",
+			Tables:      sde.DefaultTables(), PollInterval: time.Hour,
+			RequestTimeout: 2 * time.Minute, SyncTimeout: 15 * time.Minute,
+			MaxTableBytes: 512 << 20, MaxRecords: 500000,
+		},
+		LLM: LLM{
+			Driver: "openai", AuthMode: "api_key", Timeout: 45 * time.Second,
+			MaxOutputTokens: 4096, MaxToolRounds: 3, MaxToolCalls: 6,
+			OutputStrategy: "native_json_schema",
+		},
+	}
+}
+
+func Load(path string) (Config, error) {
+	cfg := Defaults()
+	f, err := os.Open(path)
+	if err != nil {
+		return cfg, fmt.Errorf("open configuration: %w", err)
+	}
+	defer f.Close()
+	decoder := yaml.NewDecoder(io.LimitReader(f, 1<<20))
+	decoder.KnownFields(true)
+	if err := decoder.Decode(&cfg); err != nil {
+		return cfg, fmt.Errorf("decode configuration: %w", err)
+	}
+	var extra any
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		return cfg, errors.New("configuration must contain exactly one YAML document")
+	}
+	if value := os.Getenv("EVE_TRAN_LISTEN"); value != "" {
+		cfg.Server.Address = value
+	}
+	if os.Getenv("EVE_TRAN_DATABASE_URL") != "" {
+		cfg.Database.Enabled = true
+		cfg.Database.URLEnv = "EVE_TRAN_DATABASE_URL"
+	}
+	if err := cfg.Validate(); err != nil {
+		return cfg, err
+	}
+	for scope, name := range cfg.Glossaries {
+		if !filepath.IsAbs(name) {
+			cfg.Glossaries[scope] = filepath.Join(filepath.Dir(path), name)
+		}
+	}
+	for _, secretPath := range []*string{&cfg.LLM.APIKeyFile, &cfg.Rerank.APIKeyFile} {
+		if *secretPath != "" && !filepath.IsAbs(*secretPath) {
+			*secretPath = filepath.Join(filepath.Dir(path), *secretPath)
+		}
+	}
+	return cfg, nil
+}
+
+func (c Config) Validate() error {
+	if _, port, err := net.SplitHostPort(c.Server.Address); err != nil || port == "" {
+		return errors.New("server.address must be host:port")
+	}
+	if c.Server.MaxBodyBytes < 1024 || c.Server.MaxBodyBytes > 1<<20 {
+		return errors.New("server.max_body_bytes must be between 1024 and 1048576")
+	}
+	for scope, path := range c.Glossaries {
+		if !scopePattern.MatchString(scope) || strings.TrimSpace(path) == "" {
+			return errors.New("glossaries require valid scope names and nonempty paths")
+		}
+	}
+	ids, hashes := map[string]bool{}, map[string]bool{}
+	for _, key := range c.APIKeys {
+		digest, err := hex.DecodeString(key.SHA256)
+		if err != nil || len(digest) != sha256.Size {
+			return fmt.Errorf("API key %q requires a SHA-256 hex digest", key.ID)
+		}
+		hash := strings.ToLower(key.SHA256)
+		if key.ID == "" || ids[key.ID] || hashes[hash] {
+			return errors.New("API key IDs and hashes must be nonempty and unique")
+		}
+		ids[key.ID], hashes[hash] = true, true
+		if !scopePattern.MatchString(key.Scope) {
+			return fmt.Errorf("API key %q has an invalid scope", key.ID)
+		}
+		if key.Scope != "shared" {
+			if _, ok := c.Glossaries[key.Scope]; !ok {
+				return fmt.Errorf("API key %q references an unconfigured glossary scope", key.ID)
+			}
+		}
+	}
+	if c.Database.URLEnv == "" || !envPattern.MatchString(c.Database.URLEnv) ||
+		c.Database.ConnectTimeout <= 0 || c.Database.ConnectTimeout > time.Minute {
+		return errors.New("database requires a valid url_env and connect_timeout between 0 and 1m")
+	}
+	if err := c.Rerank.Validate(); err != nil {
+		return err
+	}
+	if err := c.SDE.Validate(); err != nil {
+		return err
+	}
+	if c.SDE.Enabled && !c.Database.Enabled {
+		return errors.New("SDE synchronization requires the PostgreSQL database")
+	}
+	return c.LLM.Validate()
+}
+
+func (c LLM) Validate() error {
+	switch c.Driver {
+	case "openai", "openrouter", "anthropic":
+	default:
+		return errors.New("llm.driver must be openai, openrouter, or anthropic")
+	}
+	if c.OutputStrategy != "native_json_schema" && c.OutputStrategy != "terminal_tool" {
+		return errors.New("llm.output_strategy must be native_json_schema or terminal_tool")
+	}
+	if c.Timeout <= 0 || c.Timeout > 5*time.Minute {
+		return errors.New("llm.timeout must be positive and at most 5m")
+	}
+	if c.MaxOutputTokens < 128 || c.MaxOutputTokens > 32768 ||
+		c.MaxToolRounds < 0 || c.MaxToolRounds > 8 ||
+		c.MaxToolCalls < 0 || c.MaxToolCalls > 32 ||
+		c.OutputRepairAttempts < 0 || c.OutputRepairAttempts > 2 {
+		return errors.New("invalid LLM token or tool budget")
+	}
+	if c.AuthMode != "api_key" && !(c.Driver == "anthropic" && c.AuthMode == "bearer") {
+		return errors.New("llm.auth_mode must be api_key, or bearer for anthropic")
+	}
+	if c.BaseURL != "" {
+		u, err := url.Parse(c.BaseURL)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") ||
+			u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			return errors.New("llm.base_url must be an HTTP(S) base URL without credentials, query, or fragment")
+		}
+	}
+	for key, value := range c.Headers {
+		name := http.CanonicalHeaderKey(key)
+		if name == "" || strings.ContainsAny(key, "\r\n :\t") || strings.ContainsAny(value, "\r\n") {
+			return errors.New("invalid llm.headers entry")
+		}
+		switch name {
+		case "Authorization", "X-Api-Key", "Host", "Content-Length", "Content-Type":
+			return errors.New("llm.headers cannot override authentication or HTTP framing")
+		}
+	}
+	// Extension fields cannot bypass the application's tools, schema, or budgets.
+	for _, reserved := range []string{
+		"model", "messages", "input", "system", "tools", "tool_choice", "stream",
+		"response_format", "output_config", "max_tokens", "max_completion_tokens",
+		"max_output_tokens", "models", "n",
+	} {
+		if _, ok := c.ExtraBody[reserved]; ok {
+			return fmt.Errorf("llm.extra_body cannot override %s", reserved)
+		}
+	}
+	if err := validateCredential(c.APIKeyEnv, c.APIKeyFile); err != nil {
+		return err
+	}
+	if c.Enabled && (strings.TrimSpace(c.Model) == "" || (c.APIKeyEnv == "" && c.APIKeyFile == "")) {
+		return errors.New("enabled LLM requires model and api_key_env or api_key_file")
+	}
+	return nil
+}
+
+func (c Rerank) Validate() error {
+	if c.Timeout <= 0 || c.Timeout > time.Minute ||
+		c.CandidateLimit < 1 || c.CandidateLimit > 128 ||
+		c.TopN < 1 || c.TopN > c.CandidateLimit {
+		return errors.New("rerank requires a bounded timeout and 1 <= top_n <= candidate_limit <= 128")
+	}
+	if err := validateCredential(c.APIKeyEnv, c.APIKeyFile); err != nil {
+		return err
+	}
+	if c.Enabled {
+		u, err := url.Parse(c.Endpoint)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") ||
+			u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
+			strings.TrimSpace(c.Model) == "" {
+			return errors.New("enabled rerank requires model and a credential-free HTTP(S) endpoint URL")
+		}
+	}
+	return nil
+}
+
+func validateCredential(env, file string) error {
+	if env != "" && !envPattern.MatchString(env) {
+		return errors.New("api_key_env must name an environment variable, not contain a token; alternatively use api_key_file")
+	}
+	if env != "" && file != "" {
+		return errors.New("choose either api_key_env or api_key_file")
+	}
+	return nil
+}
+
+// Secret resolves credentials without embedding secret values in errors.
+func Secret(env, file string, required bool) (string, error) {
+	var value string
+	if env != "" {
+		value = os.Getenv(env)
+	}
+	if file != "" {
+		f, err := os.Open(file)
+		if err != nil {
+			return "", errors.New("could not open configured credential file")
+		}
+		defer f.Close()
+		data, err := io.ReadAll(io.LimitReader(f, (64<<10)+1))
+		if err != nil || len(data) > 64<<10 {
+			return "", errors.New("could not read bounded credential file")
+		}
+		value = string(data)
+	}
+	value = strings.TrimSpace(value)
+	if (required || env != "" || file != "") && value == "" {
+		return "", errors.New("configured credential is empty")
+	}
+	if strings.ContainsAny(value, "\r\n") {
+		return "", errors.New("configured credential must be a single line")
+	}
+	return value, nil
+}

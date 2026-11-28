@@ -1,0 +1,127 @@
+openapi: 3.0.3
+info:
+  title: eve-tran
+  version: 0.1.0
+  description: EVE translation API with scoped glossary and optional official SDE grounding.
+paths:
+  /healthz:
+    get:
+      operationId: health
+      responses:
+        "200":
+          description: Process is alive
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+  /readyz:
+    get:
+      operationId: ready
+      responses:
+        "200":
+          description: Provider configured, database reachable, and initial SDE dataset available when enabled (no live provider probe)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+        "503":
+          $ref: "#/components/responses/Error"
+  /v1/translate:
+    post:
+      operationId: translate
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TranslationRequest"
+      responses:
+        "200":
+          description: Translation or exact original string for unchanged input
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TranslationResponse"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "413":
+          $ref: "#/components/responses/Error"
+        "415":
+          $ref: "#/components/responses/Error"
+        "502":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
+        "504":
+          $ref: "#/components/responses/Error"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  responses:
+    Error:
+      description: Request failed
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+  schemas:
+    Health:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          type: string
+    TranslationRequest:
+      type: object
+      additionalProperties: false
+      required: [text, target_language]
+      properties:
+        text:
+          type: string
+          minLength: 1
+          maxLength: 16000
+        target_language:
+          type: string
+          description: BCP-47 language tag; cn is accepted as an alias for zh
+          minLength: 2
+          maxLength: 35
+    TranslationResponse:
+      type: object
+      additionalProperties: false
+      required: [text, target_language, detected_languages, action, warnings, request_id]
+      properties:
+        text:
+          type: string
+        target_language:
+          type: string
+        detected_languages:
+          type: array
+          items:
+            type: string
+        action:
+          type: string
+          enum: [translated, unchanged_target_language, unchanged_multilingual, unchanged_no_linguistic_content]
+        warnings:
+          type: array
+          items:
+            type: string
+        request_id:
+          type: string
+    Error:
+      type: object
+      additionalProperties: false
+      required: [code, message, request_id]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        request_id:
+          type: string

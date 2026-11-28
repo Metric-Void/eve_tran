@@ -1,0 +1,102 @@
+name: eve-tran
+
+x-database: &database
+  image: pgvector/pgvector:0.8.7-pg17-bookworm
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -U eve_tran -d eve_tran"]
+    interval: 2s
+    timeout: 3s
+    retries: 30
+
+services:
+  db:
+    <<: *database
+    profiles: [app]
+    environment:
+      POSTGRES_USER: eve_tran
+      POSTGRES_DB: eve_tran
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-development-only-change-me}
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    restart: unless-stopped
+
+  app:
+    profiles: [app]
+    build:
+      context: .
+      target: runtime
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      EVE_TRAN_LISTEN: "0.0.0.0:8080"
+      EVE_TRAN_DOTENV: "0"
+      EVE_TRAN_DATABASE_URL: postgres://eve_tran:${POSTGRES_PASSWORD:-development-only-change-me}@db:5432/eve_tran?sslmode=disable
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      RERANK_API_KEY: ${RERANK_API_KEY:-}
+    ports:
+      - "127.0.0.1:${EVE_TRAN_PORT:-8080}:8080"
+    volumes:
+      - ${EVE_TRAN_CONFIG_DIR:-.}:/configuration:ro
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: ["CMD", "/eve-tran", "-healthcheck"]
+      interval: 10s
+      timeout: 4s
+      retries: 3
+    restart: unless-stopped
+
+  db-test:
+    <<: *database
+    profiles: [test, live]
+    environment:
+      POSTGRES_USER: eve_tran
+      POSTGRES_DB: eve_tran
+      POSTGRES_PASSWORD: isolated-test-password
+    # Test data is ephemeral; production volumes are never touched by tests.
+    tmpfs:
+      - /var/lib/postgresql/data
+
+  tests:
+    profiles: [test]
+    build:
+      context: .
+      target: test
+    depends_on:
+      db-test:
+        condition: service_healthy
+    environment:
+      EVE_TRAN_TEST_DATABASE_URL: postgres://eve_tran:isolated-test-password@db-test:5432/eve_tran?sslmode=disable
+    volumes:
+      - go-modules:/go/pkg/mod
+      - go-build:/root/.cache/go-build
+
+  live:
+    profiles: [live]
+    build:
+      context: .
+      target: test
+    depends_on:
+      db-test:
+        condition: service_healthy
+    command: ["go", "test", "-v", "-count=1", "./internal/livetest"]
+    environment:
+      EVE_TRAN_LIVE_CONFIG: /configuration/config.yaml
+      EVE_TRAN_DOTENV: "0"
+      EVE_TRAN_LIVE_OUTPUT_STRATEGY: ${EVE_TRAN_LIVE_OUTPUT_STRATEGY:-}
+      EVE_TRAN_TEST_DATABASE_URL: postgres://eve_tran:isolated-test-password@db-test:5432/eve_tran?sslmode=disable
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+    volumes:
+      - ${EVE_TRAN_CONFIG_DIR:-.}:/configuration:ro
+      - go-modules:/go/pkg/mod
+      - go-build:/root/.cache/go-build
+
+volumes:
+  postgres:
+  go-modules:
+  go-build:

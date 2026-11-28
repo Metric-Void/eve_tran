@@ -1,0 +1,10 @@
+.git
+.env
+*.env
+config.yaml
+glossaries/
+secrets/
+coverage.out
+eve-tran
+**/*_key
+**/*.pem
