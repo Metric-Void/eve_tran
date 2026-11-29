@@ -1,0 +1,19 @@
+# Starts only the production image with public, disabled-provider configuration.
+# No registry credentials, paid endpoints, published ports, or database volumes.
+services:
+  app:
+    image: ${EVE_TRAN_SMOKE_IMAGE:-eve-tran:ci}
+    environment:
+      EVE_TRAN_DOTENV: "0"
+    volumes:
+      - ../config.example.yaml:/configuration/config.yaml:ro
+      - ../examples:/configuration/examples:ro
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: ["CMD", "/eve-tran", "-healthcheck"]
+      interval: 2s
+      timeout: 3s
+      retries: 15

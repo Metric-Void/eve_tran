@@ -1,0 +1,114 @@
+name: Test and build
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  test:
+    name: Go checks and PostgreSQL integration tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        # Historical migrations still require the vector extension.
+        image: pgvector/pgvector:0.8.7-pg17-bookworm
+        env:
+          POSTGRES_USER: eve_tran
+          POSTGRES_DB: eve_tran
+          POSTGRES_PASSWORD: isolated-test-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U eve_tran -d eve_tran"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+    env:
+      EVE_TRAN_TEST_DATABASE_URL: postgres://eve_tran:isolated-test-password@127.0.0.1:5432/eve_tran?sslmode=disable
+      EVE_TRAN_DOTENV: "0"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Check formatting
+        shell: bash
+        run: |
+          mapfile -d '' files < <(git ls-files -z '*.go')
+          unformatted="$(gofmt -l "${files[@]}")"
+          if [[ -n "$unformatted" ]]; then
+            printf 'Run gofmt on:\n%s\n' "$unformatted"
+            exit 1
+          fi
+      - name: Verify modules
+        run: |
+          go mod verify
+          go mod tidy -diff
+      - name: Vet
+        run: go vet ./...
+      - name: Test with race detection and real PostgreSQL
+        # Live/provider and public-download tests remain explicitly opt-in.
+        run: go test -race -count=1 -timeout 3m ./...
+
+  image:
+    name: Production image (linux/amd64)
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      COMPOSE_PROJECT_NAME: eve-tran-ci-${{ github.run_id }}-${{ github.run_attempt }}
+      DOCKER_BUILD_RECORD_UPLOAD: "false"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Build the non-root production target
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          target: runtime
+          platforms: linux/amd64
+          load: true
+          push: false
+          # The Docker archive exporter does not preserve attestations.
+          provenance: false
+          tags: |
+            eve-tran:ci
+            eve-tran:sha-${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=production-linux-amd64
+          cache-to: type=gha,mode=max,scope=production-linux-amd64
+      - name: Smoke-test the production container
+        run: docker compose -f .github/compose.smoke.yaml up -d --wait --wait-timeout 60
+      - name: Container diagnostics
+        if: failure()
+        run: docker compose -f .github/compose.smoke.yaml logs --no-color
+      - name: Clean up smoke container
+        if: always()
+        run: docker compose -f .github/compose.smoke.yaml down
+      - name: Export production image
+        run: docker image save --output "$RUNNER_TEMP/eve-tran-image.tar" "eve-tran:sha-${{ github.sha }}"
+      - name: Upload loadable production image
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: eve-tran-linux-amd64-${{ github.sha }}
+          path: ${{ runner.temp }}/eve-tran-image.tar
+          if-no-files-found: error
+          retention-days: 7

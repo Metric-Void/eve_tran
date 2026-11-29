@@ -1,5 +1,29 @@
 # Docker Compose development, testing, and deployment
 
+## GitHub Actions
+
+`.github/workflows/ci.yml` runs on pull requests, pushes to `main`, `v*` tags,
+and manual dispatch:
+
+1. Formatting/module checks, `go vet`, and the race-enabled Go suite against
+   PostgreSQL 17/pgvector, including real migration and scope-isolation tests.
+2. After tests pass, build the Dockerfile's non-root `runtime` target for
+   `linux/amd64` and health-check it with read-only public configuration.
+3. Upload a seven-day image artifact named `eve-tran-linux-amd64-<commit>`.
+
+Actions are pinned by commit. Jobs have read-only repository permissions and
+receive no provider secrets; paid live tests do not run. Images are built on
+pull requests too, but are **not pushed to any registry**.
+Download/extract the artifact and load it locally:
+
+```sh
+docker load --input eve-tran-image.tar
+docker image inspect eve-tran:sha-<commit>
+```
+
+The artifact contains only the production image, not configuration or credentials.
+Mount your deployment configuration and supply credentials separately as below.
+
 ## Local debug interface
 
 ```sh
