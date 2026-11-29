@@ -1,98 +1,176 @@
-# eve-tran
+# EVE Tran
 
-An EVE Online translator built with Go, Gin, and Eino. Official SDE localization
-and user-maintained terminology ground translations through automatic
-retrieval and read-only lookup tools.
+Translate EVE Online chat without losing the meaning of ship names, places, or
+fleet slang.
 
-## Status
+EVE Tran combines official multilingual names from the Static Data Export (SDE)
+with your own glossary. It finds relevant terms throughout a message and gives
+them to the translation model before it answers. The model uses the surrounding
+context to distinguish a Raven battleship from a raven, or Jita from a guitar.
 
-Gin/OpenAPI API, reloadable configuration, scoped CSV glossaries (including
-language-agnostic slang), and Eino translation with bounded terminology tools.
-Output strategy is automatic; tool-less models can still use upfront retrieval.
-PostgreSQL stores versioned glossaries and optional flat SDE translation
-documents (localized names and context, not an EVE entity graph).
-**Dictionary-first retrieval is now the default:** separate multilingual name
-indexes, exact/fuzzy source mentions and coverage-first candidate groups;
-descriptions are disambiguation payload, not name-search keys.
-See [dictionary retrieval](docs/dictionary-retrieval.md).
-SDE synchronization is opt-in and makes no model calls; a full public import is
-verified. Superseded vector/RRF and suffix-heuristic retrieval have been removed.
-Three reference translations pass with the configured glossary, but broader
-translation-quality evaluation remains pending.
-Responses warn when SDE grounding is unavailable. Not production-ready.
+## What it supports
 
-## Run
+- **Official EVE terminology:** optional SDE downloads and automatic updates.
+- **Your own names and slang:** simple CSV glossaries, shared or private per client.
+- **Whole-message matching:** exact and fuzzy name lookup, with context allocated
+  across mentions rather than just the first few terms.
+- **Multiple providers:** OpenAI-compatible endpoints, OpenRouter, and Anthropic.
+- **A translation API and debug workbench:** Swagger documentation, glossary
+  lookup tools, and inspectable request traces.
+- **Live reload:** update configuration and glossaries without interrupting
+  requests. Invalid reloads leave the previous configuration active.
 
-Requires Go 1.26 or newer.
+Terminology lookup runs locally—no embedding service or background model indexing
+is needed. Translation sends source text and relevant terminology to your chosen
+LLM. Optional per-mention reranking uses a separately configured provider.
+
+**Status: working, but not yet production-ready.** The three reference
+translations pass with the configured aliases, and retrieval covers all 72 terms
+in a long-message test. CI runs database-backed race tests and builds a
+smoke-tested production image. Broader translation-quality evaluation, load
+testing, and deployment hardening are still needed.
+
+## Quick start
+
+Use Docker Compose for the application and PostgreSQL. For a host-only run,
+you need Go 1.26 or newer.
+
+### 1. Configure the translator
+
+If you do not already have a configuration file:
 
 ```sh
 cp config.example.yaml config.yaml
-go run ./cmd/eve-tran -config config.yaml
 ```
 
-The example starts with translation disabled. To enable it, configure `llm`,
-put the credential in `.env` under the variable named by `api_key_env` (or export
-it), and add the SHA-256 hash
-of a randomly generated client API key to `api_keys`. Never commit real secrets.
-Configuration and glossary paths are relative to the configuration file.
-`godotenv` loads an optional `.env` beside that file at startup without overwriting
-existing environment variables. See `.env.example`; keep real `.env` mode `0600`.
-Restart after changing `.env` values. Compose injects them directly and containers
-disable file loading with `EVE_TRAN_DOTENV=0`.
+The example deliberately starts with translation disabled. In `config.yaml`:
 
-For example, generate a client key with `openssl rand -hex 32`, then hash its exact
-value (no trailing newline) with `printf %s "$TRANSLATOR_API_KEY" | shasum -a 256`.
-Put only the resulting digest in `api_keys[].sha256`; clients send the original key.
+1. Enable `llm` and set your provider, endpoint, and model.
+2. Set `llm.api_key_env` to the **name** of the environment variable containing
+   your provider key, or use `api_key_file`.
+3. Configure a client API key as described below.
 
-* `GET /healthz`: process liveness
-* `GET /readyz`: provider/database readiness; waits for SDE bootstrap when enabled
-* `GET /docs`: Swagger UI (loads pinned assets from a CDN)
-* `GET /openapi.yaml`: API specification
-* `POST /v1/translate`: authenticated translation
+Provider credentials can be exported or stored in a private `.env` file;
+see [`.env.example`](.env.example). Do not commit real configuration or secrets.
+Relative glossary and credential-file paths resolve from `config.yaml`.
+
+### 2. Create a client API key
+
+This is a separate key for callers of **your translator**, not your LLM provider:
 
 ```sh
-curl http://localhost:8080/v1/translate \
+export TRANSLATOR_API_KEY="$(openssl rand -hex 32)"
+printf %s "$TRANSLATOR_API_KEY" | shasum -a 256
+```
+
+Add the resulting digest to `config.yaml`:
+
+```yaml
+api_keys:
+  - id: local
+    sha256: "<the SHA-256 digest>"
+    scope: shared
+```
+
+Clients send the original key; the server stores only its hash.
+
+### 3. Start and translate
+
+```sh
+docker compose --profile app up -d --build
+```
+
+Open **http://127.0.0.1:8080/docs** for the interactive API documentation, or:
+
+```sh
+curl http://127.0.0.1:8080/v1/translate \
   -H "Authorization: Bearer $TRANSLATOR_API_KEY" \
   -H 'Content-Type: application/json' \
   -d '{"text":"Move the Raven to Jita.","target_language":"zh"}'
 ```
 
-Send `SIGHUP` to reload configuration, provider settings, and glossary files
-atomically. Invalid reloads keep the previous snapshot. Listener changes require
-a restart. Input text and glossary context are sent to the configured LLM;
-request bodies and credentials are not logged.
+Enable `sde.enabled` to include official EVE names. Downloads make no model calls;
+until the initial dataset is available, translations use the glossary and return
+an SDE-unavailable warning. `/readyz` waits for initial SDE synchronization when
+enabled. Without SDE, the translator can run with just your glossary.
 
-## Development
-
-For an isolated database and a local API trace workbench:
+For a host-only run instead of Compose:
 
 ```sh
-docker compose --profile debug up -d --build debug
+go run ./cmd/eve-tran -config config.yaml
 ```
 
-Open **http://127.0.0.1:8081/** and use a configured client API key (not a provider
-key). See [debugging](docs/debugging.md)
-for a temporary debug-only key, dictionary diagnostics, trace privacy, and
-provider-specific reasoning settings.
+PostgreSQL is optional for glossary-only host runs and required for SDE ingestion.
+Before deploying beyond localhost, configure a strong database password, TLS,
+and rate limits; see [deployment](docs/deployment.md).
+
+## Add your terminology
+
+CSV files do **not** need an `id` column. For example:
+
+```csv
+en,zh,slang,context
+Interdictor,轻型拦截舰,轻拦,Fleet role
+Interdictor,轻型拦截舰,Dictor,Fleet role
+Maulus Navy Issue,毛鲁斯海军型,海毛鲁斯,Prefer the short nickname in informal Chinese chat
+```
+
+Use language-code columns for translations and separate rows for additional
+aliases. Context helps the model choose the right sense; matches are not blind
+text replacements. Internal IDs are generated automatically.
+
+Assign CSV paths under `glossaries` in configuration. Every client receives the
+shared glossary plus its authorized private scope.
+See [glossary format and scoping](docs/glossaries.md).
+
+After saving configuration or CSV changes:
+
+```sh
+docker compose --profile app kill -s HUP app
+```
+
+Listener/database changes require a restart. Environment-variable changes also
+require restarting the process; Compose must recreate containers to inject new
+values.
+
+## Debug and develop
+
+```sh
+docker compose --profile debug up -d --build debug adminer
+```
+
+- **Workbench:** http://127.0.0.1:8081/ — use a translator client key.
+- **Debug API / Swagger:** http://127.0.0.1:8082/docs
+- **Database UI:** http://127.0.0.1:8083/
+
+The debug profile has its own persistent database. Traces can contain source text
+and glossary data; keep the workbench private. See [debugging](docs/debugging.md).
+
+Run the full race-enabled suite, including PostgreSQL integration tests:
 
 ```sh
 docker compose --profile test run --build --rm tests
+docker compose --profile test stop db-test
 ```
 
-Compose runs PostgreSQL/pgvector integration tests against an isolated ephemeral
-database. No billable model requests run by default. For quick host-only checks:
+No paid provider calls run by default. For quick host checks, use
+`go test ./...` and `go vet ./...`; database tests skip without a test database.
+When changing the OpenAPI contract, regenerate bindings with `go generate ./api`.
 
-```sh
-go generate ./api
-go test ./...
-go vet ./...
-```
+### Continuous integration
 
-The OpenAPI specification is the API source of truth; generated Go code is
-included alongside it. See [architecture](docs/architecture.md),
-[step-by-step plan](docs/plan.md), [glossaries](docs/glossaries.md),
-[Compose deployment and live testing](docs/deployment.md), and
-[tool-based structured output](docs/structured-output.md).
+[GitHub Actions](.github/workflows/ci.yml) checks formatting, dependencies, vet,
+and database-backed race tests. After tests pass, it builds and health-checks the
+non-root `linux/amd64` production image and uploads a downloadable image artifact.
+It runs on pull requests, `main`, `v*` tags, and manual dispatch.
+Images are **not published to a registry**. See [artifact usage](docs/deployment.md#github-actions).
 
-On Go 1.27, the current Eino JSON dependency warns and falls back to
-`encoding/json`; the service and tests still work. Go 1.26 is the baseline.
+## Further reading
+
+- [Configuration example](config.example.yaml)
+- [Glossary format](docs/glossaries.md)
+- [Dictionary matching and limits](docs/dictionary-retrieval.md)
+- [Debugging and provider settings](docs/debugging.md)
+- [Deployment and live tests](docs/deployment.md)
+- [Architecture](docs/architecture.md)
+- [Structured output](docs/structured-output.md)
