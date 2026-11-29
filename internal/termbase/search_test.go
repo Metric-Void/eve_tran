@@ -1,0 +1,137 @@
+package termbase
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+
+	"eve-tran/internal/glossary"
+)
+
+func entry(id, en, zh, table string) Entry {
+	source := "sde"
+	if table == "glossary" {
+		source = ""
+	}
+	return Entry{glossary.Term{ID: id, Names: map[string]string{"en": en, "zh": zh}, Source: source, Context: "disambiguation context"}, table}
+}
+func engine(t *testing.T, public, private []Entry) Engine {
+	t.Helper()
+	p, err := New(context.Background(), public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := New(context.Background(), private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Engine{Public: p, Glossary: g, Options: Defaults()}
+}
+func TestExamplesWithoutDomainRules(t *testing.T) {
+	e := engine(t, []Entry{entry("typhoon", "Typhoon", "台风级", "types"),
+		entry("skin", "Typhoon Halcyon Dawn SKIN", "台风级寂静黎明涂装", "types"),
+		entry("marauder", "Marauder", "掠夺舰", "groups"), entry("pochven", "Pochven", "波赫文", "mapRegions"),
+		entry("a", "Absolution", "救赎级", "types"), entry("s", "Salvation", "拯救级", "types"),
+		entry("v", "Vexor", "狂怒者级", "types"), entry("o", "Oracle", "预言级", "types"), entry("p", "Prophecy", "先知级", "types")},
+		[]Entry{entry("user_pochven", "Pochven", "故土", "glossary")})
+	for _, tc := range []struct {
+		text string
+		want []string
+	}{
+		{"开着台风进故土 762掠夺不及吾", []string{"Typhoon", "Marauder", "Pochven"}},
+		{"我要订一条救赎、10条拯救、100条狂怒，10条预言和10条先知。", []string{"Absolution", "Salvation", "Vexor", "Oracle", "Prophecy"}},
+	} {
+		r, err := e.Lookup(context.Background(), tc.text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := map[string]bool{}
+		for _, m := range r.Mentions {
+			for _, c := range m.Candidates {
+				found[c.Entry.Term.Names["en"]] = true
+			}
+		}
+		for _, want := range tc.want {
+			if !found[want] {
+				t.Fatalf("missing %s in %+v", want, r)
+			}
+		}
+	}
+	r, err := e.Lookup(context.Background(), "台风级寂静黎明涂装")
+	if err != nil || len(r.Mentions) != 1 || r.Mentions[0].Candidates[0].Entry.Term.ID != "skin" {
+		t.Fatalf("explicit cosmetic: %+v %v", r, err)
+	}
+}
+func TestLongInputCoverageAndBudgets(t *testing.T) {
+	entries := []Entry{}
+	text := ""
+	for i := 0; i < 72; i++ {
+		name := fmt.Sprintf("DictionaryTerm%03d", i)
+		entries = append(entries, entry(name, name, "", "types"))
+		text += "Please check " + name + ". "
+	}
+	e := engine(t, entries, nil)
+	r, err := e.Lookup(context.Background(), text)
+	if err != nil || len(r.Mentions) != 72 || r.Truncated {
+		t.Fatalf("long-input coverage: mentions=%d truncated=%t err=%v", len(r.Mentions), r.Truncated, err)
+	}
+	e.Options.MaxCandidates = 20
+	r, err = e.Lookup(context.Background(), text)
+	if err != nil || !r.Truncated || r.OmittedMentions != 52 {
+		t.Fatalf("missing explicit budget diagnostics: %+v %v", r, err)
+	}
+}
+func TestBoundariesTyposAndScope(t *testing.T) {
+	e := engine(t, []Entry{entry("raven", "Raven", "乌鸦级", "types"), entry("typhoon", "Typhoon", "台风级", "types")},
+		[]Entry{entry("private", "AliceOnly", "私有词", "glossary")})
+	r, err := e.Lookup(context.Background(), "Ravenous and Craven are not matches")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range r.Mentions {
+		if strings.EqualFold(m.Text, "Raven") {
+			t.Fatal("partial Latin word matched")
+		}
+	}
+	r, err = e.Lookup(context.Background(), "Taking a Typhooon")
+	if err != nil || len(r.Mentions) == 0 {
+		t.Fatalf("typo not recovered: %+v %v", r, err)
+	}
+	r, err = e.Lookup(context.Background(), "AliceOnly")
+	if err != nil || len(r.Mentions) != 1 {
+		t.Fatalf("private dictionary unavailable: %+v %v", r, err)
+	}
+	other := engine(t, []Entry{entry("raven", "Raven", "乌鸦级", "types")}, nil)
+	r, err = other.Lookup(context.Background(), "AliceOnly")
+	if err != nil || len(r.Terms()) != 0 {
+		t.Fatalf("private dictionary leaked: %+v %v", r, err)
+	}
+}
+func TestContextIsNotAKeyAndResultCannotMutateIndex(t *testing.T) {
+	doc := entry("ship", "Raven", "乌鸦级", "types")
+	doc.Term.Context = "secret context token xylophone"
+	e := engine(t, []Entry{doc}, nil)
+	r, err := e.Lookup(context.Background(), "xylophone")
+	if err != nil || len(r.Terms()) != 0 {
+		t.Fatal("context used as name index")
+	}
+	r, _ = e.Lookup(context.Background(), "Raven")
+	r.Mentions[0].Candidates[0].Entry.Term.Names["en"] = "mutated"
+	next, _ := e.Lookup(context.Background(), "Raven")
+	if next.Terms()[0].Names["en"] != "Raven" {
+		t.Fatal("request mutated shared dictionary")
+	}
+}
+func TestValidationAndCancellation(t *testing.T) {
+	o := Defaults()
+	o.MinPrefixRatio = 0
+	if o.Validate() == nil {
+		t.Fatal("invalid threshold accepted")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := New(ctx, []Entry{entry("a", "a", "a", "types")}); err == nil {
+		t.Fatal("cancelled build succeeded")
+	}
+}

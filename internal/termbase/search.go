@@ -1,0 +1,379 @@
+package termbase
+
+import (
+	"context"
+	"encoding/json"
+	"sort"
+	"strings"
+	"unicode"
+
+	"eve-tran/internal/debugtrace"
+	"eve-tran/internal/glossary"
+)
+
+type Candidate struct {
+	Entry       Entry   `json:"entry"`
+	Score       float64 `json:"score"`
+	MatchedName string  `json:"matched_name"`
+	Method      string  `json:"method"`
+}
+type Mention struct {
+	Start      int         `json:"start_rune"`
+	End        int         `json:"end_rune"`
+	Text       string      `json:"text"`
+	Candidates []Candidate `json:"candidates"`
+}
+type Result struct {
+	MatchingText string `json:"matching_text"`
+	Mentions          []Mention `json:"mentions"`
+	Truncated         bool      `json:"truncated"`
+	OmittedMentions   int       `json:"omitted_mentions"`
+	OmittedCandidates int       `json:"omitted_candidates"`
+	FuzzyComparisons  int       `json:"fuzzy_comparisons"`
+	Warnings          []string  `json:"warnings,omitempty"`
+}
+type Reranker interface {
+	Rerank(context.Context, string, []glossary.Term, int) ([]glossary.Term, error)
+}
+type Engine struct {
+	Public   *Index
+	Glossary *Index
+	Options  Options
+	Reranker Reranker
+}
+
+func entryKey(e Entry) string { return e.Term.Source + "\x00" + e.Term.ID }
+func (r Result) Terms() []glossary.Term {
+	out := []glossary.Term{}
+	seen := map[string]bool{}
+	for _, m := range r.Mentions {
+		for _, c := range m.Candidates {
+			key := entryKey(c.Entry)
+			if !seen[key] {
+				seen[key] = true
+				out = append(out, c.Entry.Term)
+			}
+		}
+	}
+	return out
+}
+func (e Engine) Search(ctx context.Context, query string, limit int) ([]glossary.Term, error) {
+	if limit <= 0 {
+		return []glossary.Term{}, nil
+	}
+	// Targeted tools use the same grouped algorithm but a caller-supplied cap.
+	e.Options.MaxCandidates = min(e.Options.MaxCandidates, limit)
+	r, err := e.Lookup(ctx, query)
+	return r.Terms(), err
+}
+
+func overlaps(start, end int, hits []hit) bool {
+	for _, h := range hits {
+		if start < h.end && end > h.start {
+			return true
+		}
+	}
+	return false
+}
+func selectSpans(hits []hit) []hit {
+	// Merge homonymous names from multiple authorized sources before resolving
+	// overlapping spans. Never lose an alternative sense through map overwrite.
+	bySpan := map[[2]int]int{}
+	merged := []hit{}
+	for _, h := range hits {
+		key := [2]int{h.start, h.end}
+		if at, ok := bySpan[key]; ok {
+			merged[at].candidates = append(merged[at].candidates, h.candidates...)
+		} else {
+			bySpan[key] = len(merged)
+			merged = append(merged, h)
+		}
+	}
+	sort.SliceStable(merged, func(i, j int) bool {
+		a, b := merged[i], merged[j]
+		if a.candidates[0].score != b.candidates[0].score {
+			return a.candidates[0].score > b.candidates[0].score
+		}
+		if a.end-a.start != b.end-b.start {
+			return a.end-a.start > b.end-b.start
+		}
+		return a.start < b.start
+	})
+	selected := []hit{}
+	for _, h := range merged {
+		if !overlaps(h.start, h.end, selected) {
+			selected = append(selected, h)
+		}
+	}
+	sort.Slice(selected, func(i, j int) bool { return selected[i].start < selected[j].start })
+	return selected
+}
+
+func (e Engine) Lookup(ctx context.Context, query string) (Result, error) {
+	if err := e.Options.Validate(); err != nil {
+		return Result{}, err
+	}
+	// Matching is performed on a normalized view. Output offsets refer to this
+	// view, which is supplied explicitly in diagnostics; original text is intact.
+	text := []rune(Normalize(query))
+	result := Result{Mentions: []Mention{},MatchingText:string(text)}
+	if len(text) == 0 {
+		return result, nil
+	}
+	indexes := []*Index{}
+	if e.Glossary != nil {
+		indexes = append(indexes, e.Glossary)
+	}
+	if e.Public != nil {
+		indexes = append(indexes, e.Public)
+	}
+	exact := []hit{}
+	for _, i := range indexes {
+		h, err := i.exact(ctx, text, e.Options)
+		if err != nil {
+			return result, err
+		}
+		exact = append(exact, h...)
+	}
+	exact = selectSpans(exact)
+	hits := append([]hit{}, exact...)
+	if e.Options.Fuzzy {
+		fuzzy := []hit{}
+		for start := 0; start < len(text); start++ {
+			if err := ctx.Err(); err != nil {
+				return result, err
+			}
+			if !unicode.IsLetter(text[start]) || overlaps(start, start+1, exact) {
+				continue
+			}
+			for end := start + 1; end <= len(text) && end-start <= e.Options.MaxSpanRunes; end++ {
+				r := text[end-1]
+				if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != ' ' && r != '-' && r != '\'' {
+					break
+				}
+				if overlaps(start, end, exact) {
+					break
+				}
+				if end-start < e.Options.MinRunes || !unicode.IsLetter(r) || !boundary(text, start, end) {
+					continue
+				}
+				span := text[start:end]
+				candidates := []evidence{}
+				for _, i := range indexes {
+					candidates = append(candidates, i.fuzzy(span, e.Options, &result)...)
+					if result.FuzzyComparisons >= e.Options.MaxFuzzyComparisons {
+						break
+					}
+				}
+				if len(candidates) > 0 {
+					sortEvidence(candidates)
+					fuzzy = append(fuzzy, hit{start, end, "fuzzy", candidates})
+				}
+				if result.FuzzyComparisons >= e.Options.MaxFuzzyComparisons {
+					break
+				}
+			}
+			if result.FuzzyComparisons >= e.Options.MaxFuzzyComparisons {
+				result.Truncated = true
+				result.Warnings = append(result.Warnings, "dictionary_fuzzy_budget_exhausted")
+				break
+			}
+		}
+		hits = append(hits, selectSpans(fuzzy)...)
+	}
+	sort.Slice(hits, func(i, j int) bool { return hits[i].start < hits[j].start })
+	for _, h := range hits {
+		candidates := append([]evidence{}, h.candidates...)
+		if e.Options.ExpandGlossary && e.Public != nil {
+			for _, c := range h.candidates {
+				entry := c.index.entries[c.entry]
+				if entry.Term.Source == "sde" {
+					continue
+				}
+				for _, id := range e.Public.english[Normalize(entry.Term.Names["en"])] {
+					candidates = append(candidates, evidence{e.Public, id, c.score, entry.Term.Names["en"], "glossary_equivalent_name"})
+				}
+			}
+		}
+		sortEvidence(candidates)
+		mention := Mention{Start: h.start, End: h.end, Text: string(text[h.start:h.end]), Candidates: []Candidate{}}
+		seen := map[string]bool{}
+		for _, c := range candidates {
+			entry := c.index.entries[c.entry]
+			key := entryKey(entry)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			// Request-owned maps/context prevent mutating the immutable index.
+			copyEntry := entry
+			copyEntry.Term.Names = map[string]string{}
+			for lang, name := range entry.Term.Names {
+				copyEntry.Term.Names[lang] = name
+			}
+			runes := []rune(entry.Term.Context)
+			copyEntry.Term.Context = string(runes[:min(len(runes), e.Options.MaxContextRunes)])
+			mention.Candidates = append(mention.Candidates, Candidate{copyEntry, c.score, c.name, c.method})
+		}
+		if len(mention.Candidates) > e.Options.CandidatesPerMention {
+			result.OmittedCandidates += len(mention.Candidates) - e.Options.CandidatesPerMention
+			mention.Candidates = mention.Candidates[:e.Options.CandidatesPerMention]
+		}
+		result.Mentions = append(result.Mentions, mention)
+	}
+	if e.Options.RerankAmbiguous && e.Reranker != nil {
+		groups := 0
+		for at, m := range result.Mentions {
+			if len(m.Candidates) < 2 || groups >= e.Options.MaxRerankGroups {
+				continue
+			}
+			docs := []glossary.Term{}
+			byID := map[string]Candidate{}
+			for _, c := range m.Candidates {
+				docs = append(docs, c.Entry.Term)
+				byID[entryKey(c.Entry)] = c
+			}
+			ranked, err := e.Reranker.Rerank(ctx, m.Text, docs, len(docs))
+			if err != nil {
+				return result, err
+			}
+			filtered := []Candidate{}
+			for _, doc := range ranked {
+				if c, ok := byID[doc.Source+"\x00"+doc.ID]; ok {
+					filtered = append(filtered, c)
+				}
+			}
+			result.Mentions[at].Candidates = filtered
+			groups++
+		}
+	}
+	result = e.budget(result)
+	debugtrace.Add(ctx, "dictionary.matches", map[string]any{"normalized_source": string(text), "result": result})
+	return result, nil
+}
+
+func sortEvidence(c []evidence) {
+	sort.SliceStable(c, func(i, j int) bool {
+		a, b := c[i], c[j]
+		if a.score != b.score {
+			return a.score > b.score
+		}
+		x, y := a.index.entries[a.entry], b.index.entries[b.entry]
+		if x.Term.Source != y.Term.Source {
+			return x.Term.Source != "sde"
+		}
+		if len([]rune(a.name)) != len([]rune(b.name)) {
+			return len([]rune(a.name)) < len([]rune(b.name))
+		}
+		return entryKey(x) < entryKey(y)
+	})
+}
+
+func (i *Index) fuzzy(span []rune, o Options, result *Result) []evidence {
+	// A generic prefix completion is reliable for short abbreviations. A
+	// character-overlap index supplies edit candidates only for longer spans.
+	ids := map[int]int{}
+	for _, r := range span {
+		for _, sid := range i.characters[r] {
+			ids[sid]++
+		}
+	}
+	ordered := make([]int, 0, len(ids))
+	for id := range ids {
+		n := len(i.surfaces[id].runes)
+		if n < len(span)-o.MaxEdits || float64(len(span))/float64(n) < o.MinPrefixRatio {
+			continue
+		}
+		ordered = append(ordered, id)
+	}
+	sort.Slice(ordered, func(a, b int) bool {
+		x, y := ordered[a], ordered[b]
+		if ids[x] != ids[y] {
+			return ids[x] > ids[y]
+		}
+		if len(i.surfaces[x].runes) != len(i.surfaces[y].runes) {
+			return len(i.surfaces[x].runes) < len(i.surfaces[y].runes)
+		}
+		return i.surfaces[x].text < i.surfaces[y].text
+	})
+	out := []evidence{}
+	for _, sid := range ordered[:min(len(ordered), o.MaxFuzzyCandidates)] {
+		if result.FuzzyComparisons >= o.MaxFuzzyComparisons {
+			break
+		}
+		result.FuzzyComparisons++
+		s := i.surfaces[sid]
+		score := 0.0
+		method := "prefix"
+		if strings.HasPrefix(s.text, string(span)) {
+			score = 0.8 + 0.1*float64(len(span))/float64(len(s.runes))
+		}
+		if len(span) >= o.MinEditRunes {
+			distance := editDistance(span, s.runes, o.MaxEdits)
+			similarity := 1 - float64(distance)/float64(max(len(span), len(s.runes)))
+			if distance <= o.MaxEdits && similarity >= o.MinEditSimilarity && similarity > score {
+				score = similarity
+				method = "edit"
+			}
+		}
+		if score > 0 {
+			for _, entry := range s.entries {
+				out = append(out, evidence{i, entry, score, s.text, method})
+			}
+		}
+	}
+	return out
+}
+
+func (e Engine) budget(r Result) Result {
+	mentionLimit:=min(e.Options.MaxMentions,e.Options.MaxCandidates)
+	if len(r.Mentions) > mentionLimit {
+		r.Truncated = true
+		r.OmittedMentions = len(r.Mentions) - mentionLimit
+		// Evenly sample positions rather than silently biasing toward the start.
+		selected := make([]Mention, 0, mentionLimit)
+		for at := 0; at < mentionLimit; at++ {
+			selected = append(selected, r.Mentions[at*len(r.Mentions)/mentionLimit])
+		}
+		r.Mentions = selected
+	}
+	original := r.Mentions
+	r.Mentions = make([]Mention, len(original))
+	for at, m := range original {
+		r.Mentions[at] = m
+		r.Mentions[at].Candidates = []Candidate{}
+	}
+	entries, characters := 0, 0
+	for depth := 0; depth < e.Options.CandidatesPerMention; depth++ {
+		for at, m := range original {
+			if depth >= len(m.Candidates) {
+				continue
+			}
+			c := m.Candidates[depth]
+			raw, _ := json.Marshal(c)
+			size := len([]rune(string(raw)))
+			if entries >= e.Options.MaxCandidates || characters+size > e.Options.MaxPayloadRunes {
+				r.Truncated = true
+				r.OmittedCandidates++
+				continue
+			}
+			r.Mentions[at].Candidates = append(r.Mentions[at].Candidates, c)
+			entries++
+			characters += size
+		}
+	}
+	selected := []Mention{}
+	for _, m := range r.Mentions {
+		if len(m.Candidates) == 0 {
+			r.OmittedMentions++
+			r.Truncated = true
+		} else {
+			selected = append(selected, m)
+		}
+	}
+	r.Mentions = selected
+	if r.Truncated {
+		r.Warnings = append(r.Warnings, "dictionary_context_truncated")
+	}
+	return r
+}

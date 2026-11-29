@@ -20,7 +20,7 @@ explicitly for an experiment. No EVE-specific suffix or ship-name rules.
   sentence vectors and known-mention vectors. Include all three examples,
   a long paragraph containing at least 72 terms, typos, exact cosmetics,
   mixed-language terms, and ordinary-language homonyms.
-- [ ] P2: introduce structured name/alias rows and a reusable, immutable
+- [x] P2: introduce structured name/alias rows and a reusable, immutable
   dictionary index. Preserve language, scope, source table and entry identity.
   Backfill existing generations without re-downloading SDE or re-embedding.
 - [ ] P3: implement exact whole-input scanning, bounded fuzzy span search,
@@ -96,3 +96,15 @@ completion for short names and reserves edit substitutions for longer spans.
 No new aliases were written to the real glossary. Reproducers and test cases
 are in `experiments/retrieval/termbase.py` and `termbase_cases.json`; private
 raw reports remain in ignored `.cache/`.
+
+### P2
+
+Added migration `005_dictionary_names.sql`: language-tagged `sde_names` and
+scope-tagged `glossary_names` have independent normalized lookup keys, foreign
+keys and indexes. Transactional insert triggers maintain the projections, and
+the migration backfills existing generations without provider calls.
+Public dictionary documents retain source-table provenance; private indexes
+are kept separate. Added an immutable Go Aho–Corasick name index and generic
+prefix/edit matching with explicit budgets. Unit/race tests and Compose SQL
+projection/generation tests pass. Runtime integration is in progress; legacy
+readiness tests still need explicit hybrid-mode setup.
