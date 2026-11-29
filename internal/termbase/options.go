@@ -25,6 +25,7 @@ type Options struct {
 	ExpandGlossary       bool    `yaml:"expand_glossary" json:"expand_glossary"`
 	RerankAmbiguous      bool    `yaml:"rerank_ambiguous" json:"rerank_ambiguous"`
 	MaxRerankGroups      int     `yaml:"max_rerank_groups" json:"max_rerank_groups"`
+	RerankWindowRunes    int     `yaml:"rerank_window_runes" json:"rerank_window_runes"`
 }
 
 func Defaults() Options {
@@ -33,7 +34,7 @@ func Defaults() Options {
 		MinSubsequenceRatio: 0.65, MinSubsequenceRunes: 3,
 		CandidatesPerMention: 3, MaxMentions: 256, MaxCandidates: 256,
 		MaxContextRunes: 240, MaxPayloadRunes: 48000, MaxFuzzyCandidates: 128,
-		MaxFuzzyComparisons: 100000, ExpandGlossary: true, MaxRerankGroups: 4}
+		MaxFuzzyComparisons: 100000, ExpandGlossary: true, MaxRerankGroups: 4, RerankWindowRunes: 128}
 }
 
 func (o Options) Validate() error {
@@ -47,7 +48,8 @@ func (o Options) Validate() error {
 		o.CandidatesPerMention < 1 || o.CandidatesPerMention > 20 || o.MaxMentions < 1 || o.MaxMentions > 2048 ||
 		o.MaxCandidates < 1 || o.MaxCandidates > 2048 || o.MaxContextRunes < 0 || o.MaxContextRunes > 4000 ||
 		o.MaxPayloadRunes < 1024 || o.MaxPayloadRunes > 256000 || o.MaxFuzzyCandidates < 1 || o.MaxFuzzyCandidates > 4096 ||
-		o.MaxFuzzyComparisons < 1 || o.MaxFuzzyComparisons > 2000000 || o.MaxRerankGroups < 0 || o.MaxRerankGroups > 32 {
+		o.MaxFuzzyComparisons < 1 || o.MaxFuzzyComparisons > 2000000 || o.MaxRerankGroups < 0 || o.MaxRerankGroups > 32 ||
+		o.RerankWindowRunes < 0 || o.RerankWindowRunes > 2048 {
 		return errors.New("invalid dictionary retrieval thresholds or work/context budgets")
 	}
 	return nil

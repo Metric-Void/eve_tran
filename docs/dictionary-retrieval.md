@@ -20,6 +20,8 @@ embedding index when embeddings are enabled. It is not the dictionary default.
    Descriptions are not copied into those lookup keys. Existing documents remain
    authoritative projections, and transactional triggers maintain their name
    rows. Existing generations are backfilled without downloads or model calls.
+   `database.migration_timeout` defaults to two minutes independently of the
+   connection timeout; historical backfills may need longer than a connection.
 2. **Exact mention detection:** immutable Aho–Corasick indexes scan every
    position in normalized source text. Longer overlapping names win; multiple
    senses/sources at the same span are preserved. Word boundaries prevent Latin
@@ -36,14 +38,18 @@ embedding index when embeddings are enabled. It is not the dictionary default.
    destructive concept merge; both the glossary and official candidates retain
    their context, source and names. The translation model resolves the sense.
 5. **Coverage-first budgeting:** candidates stay grouped by source mention.
-   Selection gives one candidate to each mention before adding second/third
-   senses. The budget is configured independently of the older 20-entry search
+   Selection reserves names/provenance for one candidate at each mention first,
+   then shares the remaining budget across short descriptions before adding
+   second/third senses. `shortened_contexts` reports adaptive description clipping.
+   The budget is configured independently of the older 20-entry search
    call. If a mention/candidate limit requires dropping whole groups, positions
    are sampled across the message rather than only taking its beginning.
 6. **Optional group reranking:** enable both `rerank.enabled` and
    `retrieval.rerank_ambiguous` to rerank ambiguous groups. At most
    `max_rerank_groups` calls occur per lookup. The existing mean-score cutoff is
    applied within a group, not across unrelated terms in a whole message.
+   Each query includes the mention and a local context window controlled by
+   `rerank_window_runes` (128 by default), so a homonym is not ranked in isolation.
    This is off by default: the translating LLM normally resolves ambiguities.
 
 The prompt and `search_terms` tool receive `mentions` with matched spans,

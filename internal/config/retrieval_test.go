@@ -22,3 +22,14 @@ func TestDictionaryDefaultsAndYAMLThresholds(t *testing.T) {
 		t.Fatal("negative dictionary work budget accepted")
 	}
 }
+
+func TestMigrationDeadlineIsIndependentAndValidated(t *testing.T) {
+	cfg := Defaults()
+	if cfg.Database.MigrationTimeout <= cfg.Database.ConnectTimeout {
+		t.Fatal("backfill shares the short connection deadline")
+	}
+	cfg.Database.MigrationTimeout = 0
+	if cfg.Validate() == nil {
+		t.Fatal("zero migration budget accepted")
+	}
+}

@@ -30,6 +30,7 @@ type Result struct {
 	OmittedMentions   int       `json:"omitted_mentions"`
 	OmittedCandidates int       `json:"omitted_candidates"`
 	FuzzyComparisons  int       `json:"fuzzy_comparisons"`
+	ShortenedContexts int       `json:"shortened_contexts"`
 	Warnings          []string  `json:"warnings,omitempty"`
 }
 type Reranker interface {
@@ -241,7 +242,9 @@ func (e Engine) Lookup(ctx context.Context, query string) (Result, error) {
 				docs = append(docs, c.Entry.Term)
 				byID[entryKey(c.Entry)] = c
 			}
-			ranked, err := e.Reranker.Rerank(ctx, m.Text, docs, len(docs))
+			window := e.Options.RerankWindowRunes
+			contextQuery := "Mention: " + m.Text + "\nContext: " + string(text[max(0, m.Start-window):min(len(text), m.End+window)])
+			ranked, err := e.Reranker.Rerank(ctx, contextQuery, docs, len(docs))
 			if err != nil {
 				return result, err
 			}
@@ -365,7 +368,57 @@ func (e Engine) budget(r Result) Result {
 		r.Mentions[at].Candidates = []Candidate{}
 	}
 	entries, characters := 0, 0
-	for depth := 0; depth < e.Options.CandidatesPerMention; depth++ {
+	// Reserve the minimum payload for each mention before spending the shared
+	// budget on prose descriptions. Names and provenance must not lose to lore.
+	for at, m := range original {
+		if len(m.Candidates) == 0 {
+			continue
+		}
+		c := m.Candidates[0]
+		c.Entry.Term.Context = ""
+		raw, _ := json.Marshal(c)
+		size := len([]rune(string(raw)))
+		if entries >= e.Options.MaxCandidates || characters+size > e.Options.MaxPayloadRunes {
+			r.Truncated = true
+			r.OmittedCandidates++
+			continue
+		}
+		r.Mentions[at].Candidates = append(r.Mentions[at].Candidates, c)
+		entries++
+		characters += size
+	}
+	pending := entries
+	for at, m := range original {
+		if len(r.Mentions[at].Candidates) == 0 {
+			continue
+		}
+		allowance := (e.Options.MaxPayloadRunes - characters) / pending
+		base := r.Mentions[at].Candidates[0]
+		baseRaw, _ := json.Marshal(base)
+		baseSize := len([]rune(string(baseRaw)))
+		contextRunes := []rune(m.Candidates[0].Entry.Term.Context)
+		low, high := 0, len(contextRunes)
+		for low < high {
+			mid := (low + high + 1) / 2
+			c := base
+			c.Entry.Term.Context = string(contextRunes[:mid])
+			raw, _ := json.Marshal(c)
+			if len([]rune(string(raw)))-baseSize <= allowance {
+				low = mid
+			} else {
+				high = mid - 1
+			}
+		}
+		base.Entry.Term.Context = string(contextRunes[:low])
+		raw, _ := json.Marshal(base)
+		characters += len([]rune(string(raw))) - baseSize
+		r.Mentions[at].Candidates[0] = base
+		if low < len(contextRunes) {
+			r.ShortenedContexts++
+		}
+		pending--
+	}
+	for depth := 1; depth < e.Options.CandidatesPerMention; depth++ {
 		for at, m := range original {
 			if depth >= len(m.Candidates) {
 				continue

@@ -52,3 +52,29 @@ func TestDictionaryPromptCoversMoreThanTwentyMentions(t *testing.T) {
 		t.Fatal("retrieval truncation must be visible in the API result")
 	}
 }
+
+func TestDictionaryToolReturnsTheSameGroupedLookup(t *testing.T) {
+	index, err := termbase.New(context.Background(), []termbase.Entry{
+		{Term: glossary.Term{ID: "raven", Source: "sde", Names: map[string]string{"en": "Raven", "zh": "乌鸦级"}}, Table: "types"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := termbase.Engine{Public: index, Options: termbase.Defaults()}
+	cm := &fakeModel{responses: []*schema.Message{
+		{Role: schema.Assistant, ToolCalls: []schema.ToolCall{{ID: "lookup", Type: "function", Function: schema.FunctionCall{Name: "search_terms", Arguments: `{"query":"Raven"}`}}}},
+		{Role: schema.Assistant, Content: validResult},
+	}}
+	e := &Eino{model: cm, settings: config.Defaults().LLM}
+	_, err = e.Translate(context.Background(), Request{Text: "Raven", TargetLanguage: "zh", Retriever: source}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cm.inputs) != 2 {
+		t.Fatal("lookup tool did not execute")
+	}
+	content := cm.inputs[1][3].Content
+	if !strings.Contains(content, `"mentions"`) || !strings.Contains(content, `"source_table":"types"`) || !strings.Contains(content, "乌鸦级") {
+		t.Fatal("tool did not use grouped dictionary results with provenance")
+	}
+}

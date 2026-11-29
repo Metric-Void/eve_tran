@@ -65,6 +65,7 @@ services:
     security_opt: [no-new-privileges:true]
     healthcheck:
       test: ["CMD", "/eve-tran", "-healthcheck"]
+      start_period: 2m
       interval: 10s
       timeout: 4s
       retries: 3

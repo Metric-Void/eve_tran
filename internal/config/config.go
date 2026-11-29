@@ -125,9 +125,10 @@ type Capabilities struct {
 }
 
 type Database struct {
-	Enabled        bool          `yaml:"enabled"`
-	URLEnv         string        `yaml:"url_env"`
-	ConnectTimeout time.Duration `yaml:"connect_timeout"`
+	Enabled          bool          `yaml:"enabled"`
+	URLEnv           string        `yaml:"url_env"`
+	ConnectTimeout   time.Duration `yaml:"connect_timeout"`
+	MigrationTimeout time.Duration `yaml:"migration_timeout"`
 }
 
 type Rerank struct {
@@ -223,7 +224,7 @@ func Defaults() Config {
 	return Config{
 		Server:     Server{Address: "127.0.0.1:8080", MaxBodyBytes: 65536},
 		Glossaries: map[string]string{},
-		Database:   Database{URLEnv: "EVE_TRAN_DATABASE_URL", ConnectTimeout: 10 * time.Second},
+		Database:   Database{URLEnv: "EVE_TRAN_DATABASE_URL", ConnectTimeout: 10 * time.Second, MigrationTimeout: 2 * time.Minute},
 		Rerank:     Rerank{Timeout: 5 * time.Second, CandidateLimit: 40, TopN: 20},
 		Debug:      Debug{Address: "127.0.0.1:8081"},
 		Retrieval:  termbase.Defaults(),
@@ -375,6 +376,9 @@ func (c Config) Validate() error {
 	if c.Database.URLEnv == "" || !envPattern.MatchString(c.Database.URLEnv) ||
 		c.Database.ConnectTimeout <= 0 || c.Database.ConnectTimeout > time.Minute {
 		return errors.New("database requires a valid url_env and connect_timeout between 0 and 1m")
+	}
+	if c.Database.MigrationTimeout <= 0 || c.Database.MigrationTimeout > 30*time.Minute {
+		return errors.New("database.migration_timeout must be between 0 and 30m")
 	}
 	if err := c.Rerank.Validate(); err != nil {
 		return err

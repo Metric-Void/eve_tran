@@ -92,4 +92,45 @@ func TestRealCorpusEvaluation(t *testing.T) {
 			t.Errorf("dictionary regression: %s", tc.ID)
 		}
 	}
+	types := []Entry{}
+	for _, entry := range public {
+		if entry.Table == "types" && entry.Term.Names["zh"] != "" {
+			types = append(types, entry)
+		}
+	}
+	if len(types) >= 72 {
+		text := ""
+		expected := []string{}
+		for at := 0; at < 72; at++ {
+			entry := types[(at*173)%len(types)]
+			text += entry.Term.Names["zh"] + " / "
+			expected = append(expected, entry.Term.Names["en"])
+		}
+		e.Options.Fuzzy = false
+		for _, budget := range []int{48000, 256000} {
+			e.Options.MaxPayloadRunes = budget
+			result, err := e.Lookup(context.Background(), text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := map[string]bool{}
+			for _, term := range result.Terms() {
+				found[term.Names["en"]] = true
+			}
+			covered := 0
+			for _, name := range expected {
+				if found[name] {
+					covered++
+				}
+			}
+			t.Logf("real-corpus 72-name paragraph payload_budget=%d coverage=%d/72 groups=%d truncated=%t",
+				budget, covered, len(result.Mentions), result.Truncated)
+			if covered < 72 && !result.Truncated {
+				t.Error("coverage loss without explicit truncation")
+			}
+			if budget == 256000 && covered < 72 {
+				t.Error("full-budget long-name dictionary regression")
+			}
+		}
+	}
 }

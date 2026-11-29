@@ -2,6 +2,7 @@ package termbase
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -156,5 +157,58 @@ func TestValidationAndCancellation(t *testing.T) {
 	cancel()
 	if _, err := New(ctx, []Entry{entry("a", "a", "a", "types")}); err == nil {
 		t.Fatal("cancelled build succeeded")
+	}
+}
+
+func TestDescriptionBudgetNeverCrowdsOutKnownNames(t *testing.T) {
+	docs := []Entry{}
+	text := ""
+	for at := 0; at < 12; at++ {
+		name := fmt.Sprintf("Term%03d", at)
+		doc := entry(name, name, "", "types")
+		doc.Term.Context = strings.Repeat("descriptive context ", 40)
+		docs = append(docs, doc)
+		text += name + " / "
+	}
+	e := engine(t, docs, nil)
+	e.Options.CandidatesPerMention = 1
+	baseCost := 0
+	for _, doc := range docs {
+		doc.Term.Context = ""
+		c := Candidate{Entry: doc, Score: 1, MatchedName: Normalize(doc.Term.Names["en"]), Method: "exact"}
+		raw, _ := json.Marshal(c)
+		baseCost += len([]rune(string(raw)))
+	}
+	e.Options.MaxPayloadRunes = baseCost + 12*10
+	result, err := e.Lookup(context.Background(), text)
+	if err != nil || len(result.Mentions) != 12 || result.Truncated || result.ShortenedContexts != 12 {
+		t.Fatalf("context displaced required names: %+v %v", result, err)
+	}
+	actualCost := 0
+	for _, m := range result.Mentions {
+		raw, _ := json.Marshal(m.Candidates[0])
+		actualCost += len([]rune(string(raw)))
+	}
+	if actualCost > e.Options.MaxPayloadRunes {
+		t.Fatal("adaptive description allocation exceeded the payload budget")
+	}
+}
+
+type contextRanker struct{ queries []string }
+
+func (r *contextRanker) Rerank(_ context.Context, query string, docs []glossary.Term, _ int) ([]glossary.Term, error) {
+	r.queries = append(r.queries, query)
+	return docs[:1], nil
+}
+func TestRerankingIsLocalToAnAmbiguousMention(t *testing.T) {
+	e := engine(t, []Entry{entry("bird", "Raven", "渡鸦", "types"), entry("ship", "Raven", "乌鸦级", "types"),
+		entry("region", "Pochven", "波赫文", "mapRegions")}, nil)
+	ranker := &contextRanker{}
+	e.Reranker = ranker
+	e.Options.RerankAmbiguous = true
+	result, err := e.Lookup(context.Background(), "A Raven bird. Pochven.")
+	if err != nil || len(result.Mentions) != 2 || len(ranker.queries) != 1 || !strings.Contains(ranker.queries[0], "Mention: raven") ||
+		!strings.Contains(ranker.queries[0], "bird") {
+		t.Fatalf("mention/context reranking: %+v %v %v", result, ranker.queries, err)
 	}
 }

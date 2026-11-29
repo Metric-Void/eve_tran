@@ -29,11 +29,19 @@ var migrations embed.FS
 type Store struct{ pool *pgxpool.Pool }
 
 func Open(ctx context.Context, dsn string) (*Store, error) {
-	bootstrap, err := pgx.Connect(ctx, dsn)
+	return OpenWithTimeouts(ctx, dsn, 10*time.Second, 2*time.Minute)
+}
+
+func OpenWithTimeouts(ctx context.Context, dsn string, connectTimeout, migrationTimeout time.Duration) (*Store, error) {
+	connect, cancelConnect := context.WithTimeout(ctx, connectTimeout)
+	bootstrap, err := pgx.Connect(connect, dsn)
+	cancelConnect()
 	if err != nil {
 		return nil, errors.New("database connection failed")
 	}
-	err = migrate(ctx, bootstrap)
+	migration, cancelMigration := context.WithTimeout(ctx, migrationTimeout)
+	err = migrate(migration, bootstrap)
+	cancelMigration()
 	_ = bootstrap.Close(context.Background())
 	if err != nil {
 		return nil, fmt.Errorf("database migration failed: %w", err)
@@ -48,7 +56,9 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 	if err != nil {
 		return nil, errors.New("could not construct database pool")
 	}
-	if err := pool.Ping(ctx); err != nil {
+	probe, cancelProbe := context.WithTimeout(ctx, connectTimeout)
+	defer cancelProbe()
+	if err := pool.Ping(probe); err != nil {
 		pool.Close()
 		return nil, errors.New("database pool is unavailable")
 	}

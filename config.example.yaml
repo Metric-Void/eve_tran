@@ -54,6 +54,7 @@ database:
   enabled: false
   url_env: EVE_TRAN_DATABASE_URL
   connect_timeout: 10s
+  migration_timeout: 2m
 
 # Translation-only SDE ingestion; requires the database. No model calls.
 sde:
@@ -115,6 +116,7 @@ retrieval:
   # Optional per-mention reranking, not a global mean across unrelated terms.
   rerank_ambiguous: false
   max_rerank_groups: 4
+  rerank_window_runes: 128
 
 # Independent Cohere-compatible POST endpoint; no calls when disabled.
 # In dictionary mode, also set retrieval.rerank_ambiguous to invoke this provider.

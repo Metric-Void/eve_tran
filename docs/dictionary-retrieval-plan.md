@@ -30,7 +30,7 @@ explicitly for an experiment. No EVE-specific suffix or ship-name rules.
   tools. Make embeddings optional rather than a prerequisite for dictionary
   readiness. Avoid global rerank means across unrelated mentions; optional
   reranking applies to ambiguous mention groups only.
-- [ ] P5: run regression/security/SQL/race tests, real-corpus retrieval checks
+- [x] P5: run regression/security/SQL/race tests, real-corpus retrieval checks
   and bounded translation smoke tests where useful. Update configuration/docs
   and checkpoint the working result.
 
@@ -130,3 +130,36 @@ Go check retained 3/3, 5/5 and 2/5 unaugmented example coverage at approximately
 heap from roughly 670 MiB to 293 MiB (52,064 entries, all localized names);
 index build takes around two seconds locally. This is not a production load test.
 The schema backfill, live debug startup and bounded end-to-end checks remain P5.
+
+### P5
+
+Full isolated Compose race tests, `go vet`, grouped-prompt tests, scope isolation,
+SDE snapshot reload/pinning and dictionary readiness during blocked embedding
+bootstrap pass. The runtime image builds. The real debug migration backfilled
+738,642 historical SDE name rows and 25 glossary name/slang rows.
+
+The real backfill exposed a startup timeout: migrations shared the ten-second
+connection deadline. Added independent, validated `database.migration_timeout`
+(default two minutes) and a debug healthcheck startup grace period. The real
+service is now healthy with this migration applied. Existing vector caches and
+CSV files were left intact.
+
+Four bounded configured-model calls were made: the first two real API examples
+translated correctly with zero query-embedding calls. The unaugmented fleet
+example failed (including unwanted meta-commentary inside otherwise valid
+structured output). One explicitly aliased, isolated fixture then produced the
+intended Pochven/Vengeance/Jaguar/Interdictor/Maulus Navy Issue translation.
+The aliases were not added to real CSVs and this is not counted as inference.
+The opt-in smoke scripts/tests preserve reproducibility without automatic paid
+requests in the normal suite.
+
+A 72-name paragraph drawn from the actual multilingual corpus exposed context
+budget crowding: full descriptions initially retained 68/72 mentions. Changed
+allocation to reserve minimal names/provenance for every mention before
+distributing description space and extra senses. It now covers 72/72 under the
+default 48,000-rune candidate budget, with visible warnings if additional senses
+are omitted; with a larger budget no truncation occurs. Post-GC corpus-evaluator
+heap is about 300 MiB, and default example lookups remain about 1/4/31 ms locally.
+
+Debug is deployed in dictionary mode; Adminer/database stay running. Only the
+isolated test database is stopped after verification. Checkpoints remain local.

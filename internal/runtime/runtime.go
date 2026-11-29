@@ -304,14 +304,14 @@ func (s *Store) Reload(ctx context.Context) error {
 	}
 	var index postgres.EmbeddingState
 	if cfg.Database.Enabled {
-		dbctx, cancel := context.WithTimeout(ctx, cfg.Database.ConnectTimeout)
-		defer cancel()
 		if s.database == nil {
-			s.database, err = postgres.Open(dbctx, dsn)
+			s.database, err = postgres.OpenWithTimeouts(ctx, dsn, cfg.Database.ConnectTimeout, cfg.Database.MigrationTimeout)
 			if err != nil {
 				return err
 			}
 		}
+		dbctx, cancel := context.WithTimeout(ctx, cfg.Database.ConnectTimeout)
+		defer cancel()
 		scopes := make([]string, 0, len(cfg.Glossaries))
 		for scope := range cfg.Glossaries {
 			scopes = append(scopes, scope)

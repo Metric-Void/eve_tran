@@ -4,6 +4,27 @@ These are **development-only probes**, not production dependencies. They read th
 isolated debug database and call only the configured local Ollama embeddings API.
 They do not call chat/rerank providers or write to the database.
 
+The newer dictionary-first investigation is documented in
+[`docs/dictionary-retrieval.md`](../../docs/dictionary-retrieval.md).
+`termbase.py` compares exact/fuzzy terminology recognition and can export an
+ignored corpus for the opt-in Go evaluator:
+
+```sh
+UV_CACHE_DIR="$PWD/.cache/uv" uv run experiments/retrieval/termbase.py \
+  --export-corpus .cache/termbase-corpus.json
+EVE_TRAN_DICTIONARY_CORPUS="$PWD/.cache/termbase-corpus.json" \
+  go test -count=1 -run TestRealCorpusEvaluation -v ./internal/termbase
+```
+
+`--alias-ablation` explicitly supplies three aliases from the reference examples;
+those are not inferred from SDE and are never written to real glossaries.
+`--dense` invokes only the configured local embedding endpoint for comparison.
+
+**Exception:** `smoke.py` is an explicitly requested, bounded live translation
+check through the debug API. It can invoke the configured chat provider and its
+lookup tools, and writes private redacted traces only to ignored `.cache/`.
+Set `EVE_TRAN_CLIENT_KEY` and pass `--max-cases 1` (default) through `3` deliberately.
+
 From the repository root:
 
 ```sh
