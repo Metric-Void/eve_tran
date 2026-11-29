@@ -9,9 +9,6 @@ import (
 )
 
 func (s *Snapshot) prepareDictionaries(ctx context.Context, old *Snapshot) error {
-	if s.retrievalSettings.Mode != "dictionary" {
-		return nil
-	}
 	if old != nil && old.publicDictionary != nil && old.sdeState.Generation == s.sdeState.Generation {
 		s.publicDictionary = old.publicDictionary
 	} else if s.database != nil && s.sdeState.Generation != "" {

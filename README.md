@@ -9,17 +9,16 @@ retrieval and read-only lookup tools.
 Gin/OpenAPI API, reloadable configuration, scoped CSV glossaries (including
 language-agnostic slang), and Eino translation with bounded terminology tools.
 Output strategy is automatic; tool-less models can still use upfront retrieval.
-PostgreSQL/pgvector stores versioned glossaries and optional flat SDE translation
+PostgreSQL stores versioned glossaries and optional flat SDE translation
 documents (localized names and context, not an EVE entity graph).
 **Dictionary-first retrieval is now the default:** separate multilingual name
 indexes, exact/fuzzy source mentions and coverage-first candidate groups;
 descriptions are disambiguation payload, not name-search keys.
 See [dictionary retrieval](docs/dictionary-retrieval.md).
 SDE synchronization is opt-in and makes no model calls; a full public import is
-verified. Independently configured embeddings support resumable indexing and
-experimental hybrid lexical/vector retrieval. Embeddings are not required for
-dictionary lookup, are disabled by default, and can incur
-costs when enabled. **Live translation-quality evaluation remains pending.**
+verified. Superseded vector/RRF and suffix-heuristic retrieval have been removed.
+Three reference translations pass with the configured glossary, but broader
+translation-quality evaluation remains pending.
 Responses warn when SDE grounding is unavailable. Not production-ready.
 
 ## Run
@@ -72,8 +71,8 @@ docker compose --profile debug up -d --build debug
 ```
 
 Open **http://127.0.0.1:8081/** and use a configured client API key (not a provider
-key). Embeddings follow `embedding.enabled` in `config.yaml`. See [debugging](docs/debugging.md)
-for a temporary debug-only key, embedding configuration, trace privacy, and
+key). See [debugging](docs/debugging.md)
+for a temporary debug-only key, dictionary diagnostics, trace privacy, and
 provider-specific reasoning settings.
 
 ```sh

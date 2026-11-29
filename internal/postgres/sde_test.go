@@ -37,7 +37,7 @@ func TestAdditionalSDETablesAreRetrievable(t *testing.T) {
 		t.Fatalf("additional table import: %#v %v", state, err)
 	}
 	for _, name := range []string{"轻型护卫舰", "未定义", "一级科技", "达米·希尔"} {
-		docs, err := store.SearchSDE(context.Background(), state.Generation, name, 10)
+		docs, err := store.searchDictionary(context.Background(), "", "", state.Generation, name, 10)
 		found := false
 		for _, doc := range docs {
 			found = found || doc.Names["zh"] == name
@@ -76,7 +76,7 @@ func TestChineseEntityRetrievalRecoversBaseGroupAndOfficialAlias(t *testing.T) {
 	if err := store.Import(context.Background(), terms, nil); err != nil {
 		t.Fatal(err)
 	}
-	docs, err := store.Grounded(context.Background(), terms.Revision, "shared", state.Generation, "开着台风进故土 762掠夺不及吾", 20)
+	docs, err := store.searchDictionary(context.Background(), terms.Revision, "shared", state.Generation, "开着台风进故土 762掠夺不及吾", 20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestSDEFlattenReuseDependenciesDeletionAndPinning(t *testing.T) {
 	if err != nil || first.UpdatedTables != 3 || first.Documents != 3 {
 		t.Fatalf("initial import: %#v %v", first, err)
 	}
-	docs, err := store.SearchSDE(ctx, first.Generation, "Raven", 10)
+	docs, err := store.searchDictionary(ctx, "", "", first.Generation, "Raven", 10)
 	if err != nil || len(docs) != 1 || docs[0].Names["zh"] != "乌鸦级" ||
 		!strings.Contains(docs[0].Context, "Battleship") || !strings.Contains(docs[0].Context, "Ship") {
 		t.Fatalf("flat translation: %#v %v", docs, err)
@@ -146,7 +146,7 @@ func TestSDEFlattenReuseDependenciesDeletionAndPinning(t *testing.T) {
 	if err != nil || derived.UpdatedTables != 2 || derived.ReusedTables != 1 || derived.DownloadedTables != 3 {
 		t.Fatalf("parent invalidation: %#v %v", derived, err)
 	}
-	docs, err = store.SearchSDE(ctx, derived.Generation, "Raven", 10)
+	docs, err = store.searchDictionary(ctx, "", "", derived.Generation, "Raven", 10)
 	if err != nil || len(docs) != 1 || !strings.Contains(docs[0].Context, "Missile battleship") {
 		t.Fatalf("derived context was stale: %#v %v", docs, err)
 	}
@@ -161,11 +161,11 @@ func TestSDEFlattenReuseDependenciesDeletionAndPinning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	docs, err = store.SearchSDE(ctx, next.Generation, "Raven", 10)
+	docs, err = store.searchDictionary(ctx, "", "", next.Generation, "Raven", 10)
 	if err != nil || len(docs) != 0 {
 		t.Fatalf("deleted translation retained: %#v %v", docs, err)
 	}
-	docs, err = store.SearchSDE(ctx, first.Generation, "Raven", 10)
+	docs, err = store.searchDictionary(ctx, "", "", first.Generation, "Raven", 10)
 	if err != nil || len(docs) != 1 || strings.Contains(docs[0].Context, "Missile battleship") {
 		t.Fatal("old request generation was mutated")
 	}
@@ -255,12 +255,12 @@ func TestSDEGroundingKeepsSensesAndTenantIsolation(t *testing.T) {
 	if err := store.Import(ctx, snapshot, []string{"alice", "bob"}); err != nil {
 		t.Fatal(err)
 	}
-	docs, err := store.Grounded(ctx, snapshot.Revision, "alice", result.Generation, "Raven", 10)
+	docs, err := store.searchDictionary(ctx, snapshot.Revision, "alice", result.Generation, "Raven", 10)
 	if err != nil || len(docs) != 2 || docs[0].Names["zh"] != "乌鸦舰" ||
 		docs[1].Source != "sde" || docs[1].Names["zh"] != "乌鸦级" {
 		t.Fatalf("distinct custom/official senses: %#v %v", docs, err)
 	}
-	docs, err = store.Grounded(ctx, snapshot.Revision, "alice", result.Generation, "SecretEngine", 10)
+	docs, err = store.searchDictionary(ctx, snapshot.Revision, "alice", result.Generation, "SecretEngine", 10)
 	if err != nil || len(docs) != 0 {
 		t.Fatal("SDE composition exposed another tenant's terminology")
 	}

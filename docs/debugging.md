@@ -64,47 +64,14 @@ After editing `config.yaml`, reload with
 Authentication errors appear in a collapsible banner and preserve source text
 and target language, but never echo the entered key.
 
-## Embedding configuration
+## Dictionary configuration
 
-Debug mode follows `embedding.enabled` in `config.yaml`, just like the normal
-service. There is no separate approval switch or debug-only override.
-Set it to `true` to enable embedding bootstrap. Dictionary-first retrieval is
-the default and does not make query-embedding calls or wait for that bootstrap.
-Use `retrieval.mode: hybrid` for the experimental semantic pipeline.
+Matching is local and makes no embedding calls or background indexing requests.
 See [dictionary retrieval](dictionary-retrieval.md) for matching and budgets.
-Reload configuration with SIGHUP after editing it.
-
-Enabling embeddings can index the entire selected SDE corpus and all configured merged glossary
-scopes. It is not limited to the text entered in the workbench, and can continue
-indexing in the background. Review the normal embedding budgets/provider costs
-first. The former `EVE_TRAN_DEBUG_ALLOW_EMBEDDINGS` switch is no longer used.
-Translation and enabled reranking can still incur charges in lexical mode when
-you press **Translate & trace**; they are not automatically run by page/status loads.
-
-Follow embedding indexing progress with `docker compose --profile debug logs -f debug`.
-Each pass and batch logs `total`, `done`, `processing`, `remaining`, and `cached`,
-plus committed batches and elapsed milliseconds. Counts represent unique scoped
-vector inputs (not necessarily document rows); `done` includes cached inputs,
-and `remaining` excludes the currently processing batch. Only committed vectors
-count as done. Interrupted work stays pending for a later pass. Logs contain
-counts/index identifiers, never document text or credentials.
-
-### Local Ollama embeddings
-
-Use Ollama's **OpenAI-compatible** endpoint, for example
-`http://host.docker.internal:11434/v1/embeddings` from Docker Desktop.
-`localhost` inside the debug container refers to that container, not your host.
-The Ollama server must listen on an address reachable from the container.
-Use the installed Ollama model name and configure its actual embedding dimensions;
-do not retain a remote provider's model identifier or dimensions by accident.
-Set `embedding.api_key_env: ""` and `embedding.api_key_file: ""` for a server
-without authentication. No Authorization header is sent when both are empty.
-An explicitly configured credential source must still be readable/nonempty.
-
-Failures now log safe HTTP status/reason categories, connection/DNS/timeout errors,
-and vector-format/dimension problems. Raw provider bodies are not logged because
-they may echo private input. For detailed model-loading failures, inspect Ollama's
-own server logs.
+Reload CSV or configuration changes with SIGHUP. Each CSV row needs a unique ID;
+separate rows may supply different aliases for the same translated name.
+Translation and opt-in per-mention reranking can incur charges when you press
+**Translate & trace**. Page/status loads do not run either.
 
 ## Per-request diagnostics
 
@@ -113,30 +80,27 @@ process, with the same body validation, scope, provider, output selection, tool
 budgets, and error handling. It is not a separate mock translation implementation.
 The result shows the real API status/body, then an expandable timeline:
 
-* Pinned glossary/SDE/index generations and retrieval mode.
+* Pinned glossary/SDE generations and dictionary settings.
 * Dictionary source spans, source-table provenance, matched names and fuzzy evidence.
-* Visible mention/payload/work truncation, and experimental hybrid query anchors.
-* Authorized retrieved entries, lexical/fusion ranks, semantic cosine similarity,
-  and optional reranking scores where available.
-* Query-embedding inputs, dimensions, timing and reported numeric usage.
+* Visible mention/payload/work truncation and description clipping.
+* Authorized retrieved entries and optional per-mention reranking scores.
 * Exact application messages, registered tool schemas, and final-tool selection.
 * Model content, tool calls/arguments/results, finish reasons and token counts.
 * Provider HTTP status, numeric usage/reported costs and redacted error messages.
 * Local output validation, failures, repairs and the final API result.
 
 These are application-level prompt/messages, not a dump of HTTP authentication
-headers, SDK internals or all provider-specific fields. Cosine/fusion/rerank
+headers, SDK internals or all provider-specific fields. Matching/rerank
 scores are retrieval signals, not translation-confidence scores. Costs appear
 only when the provider reports them; missing cost is not a claim of zero cost.
 Choose **Redacted JSON trace** for a JSON response instead of the HTML workbench.
 
-Dictionary mode invokes reranking only when `retrieval.rerank_ambiguous` is
+The dictionary invokes reranking only when `retrieval.rerank_ambiguous` is
 enabled, and only within bounded ambiguous mention groups. It never computes
-a global mean across unrelated source mentions. In hybrid mode, when reranking
-is enabled, all supplied candidates are scored before the output
-limit is applied. Entries scoring below their arithmetic mean are discarded;
+a global mean across unrelated source mentions. Within each group, all supplied
+candidates are scored before applying the group limit. Entries below their arithmetic mean are discarded;
 entries equal to the mean remain eligible, in descending score order, up to
-`top_n`. The trace reports `mean_score` and `dropped_below_mean`. Providers must
+the requested group limit. The trace reports `mean_score` and `dropped_below_mean`. Providers must
 return a score for every candidate; incomplete scores are rejected rather than
 silently computing a biased mean. Without reranking, this cutoff does not apply.
 This is a relative filter, not a guarantee that surviving entries are relevant.
@@ -244,4 +208,4 @@ or enable `allow_non_loopback` on an untrusted network.
 
 The automated tests use local fake providers plus real Compose PostgreSQL. Browser
 checks use a disabled-provider preview config, so this milestone requires no live
-model calls or embedding bootstrap.
+model calls.

@@ -1,13 +1,9 @@
-# Retrieval experiments
+# Dictionary retrieval probes
 
-These are **development-only probes**, not production dependencies. They read the
-isolated debug database and call only the configured local Ollama embeddings API.
-They do not call chat/rerank providers or write to the database.
+Development-only scripts; production has no Python dependency.
+See [dictionary retrieval](../../docs/dictionary-retrieval.md).
 
-The newer dictionary-first investigation is documented in
-[`docs/dictionary-retrieval.md`](../../docs/dictionary-retrieval.md).
-`termbase.py` compares exact/fuzzy terminology recognition and can export an
-ignored corpus for the opt-in Go evaluator:
+## Corpus and algorithm evaluation (no provider calls)
 
 ```sh
 UV_CACHE_DIR="$PWD/.cache/uv" uv run experiments/retrieval/termbase.py \
@@ -16,64 +12,35 @@ EVE_TRAN_DICTIONARY_CORPUS="$PWD/.cache/termbase-corpus.json" \
   go test -count=1 -run TestRealCorpusEvaluation -v ./internal/termbase
 ```
 
-`--alias-ablation` explicitly supplies three aliases from the reference examples;
-those are not inferred from SDE and are never written to real glossaries.
-`--dense` invokes only the configured local embedding endpoint for comparison.
+`termbase.py` reads the active debug SDE and latest imported glossary generation
+for `--scope` (default `shared`). Pin a historical experiment explicitly with
+`--sde-generation` and `--glossary-generation`. It does not load private
+configuration, use vector caches, make provider calls, or write to PostgreSQL.
+Corpus/report exports stay in ignored `.cache/`.
 
-**Exception:** `smoke.py` is an explicitly requested, bounded live translation
-check through the debug API. It can invoke the configured chat provider and its
-lookup tools, and writes private redacted traces only to ignored `.cache/`.
-Set `EVE_TRAN_CLIENT_KEY` and pass `--max-cases 1` (default) through `3` deliberately.
+`--alias-ablation` explicitly supplies aliases from `termbase_cases.json`; it
+never writes them to CSV or counts them as inferred. The actual glossary now
+contains these aliases, so reproducing the original unaugmented comparison
+requires pinning the earlier glossary revision.
 
-From the repository root:
+The Go evaluator runs the production matcher; the Python algorithm is only a
+prototype. Both test the reference examples and a 72-name paragraph.
+
+Old vector/representation probes and their runtime have been removed. Historical
+findings remain in Git and `docs/dictionary-retrieval-plan.md`; raw reports and
+cached vectors were not deleted.
+
+## Bounded live translation (can incur charges)
 
 ```sh
-UV_CACHE_DIR="$PWD/.cache/uv" uv run experiments/retrieval/probe.py
-UV_CACHE_DIR="$PWD/.cache/uv" PYTHONUNBUFFERED=1 \
-  uv run experiments/retrieval/representations.py
+EVE_TRAN_CLIENT_KEY='<client key>' uv run experiments/retrieval/smoke.py --max-cases 3
 ```
 
-`probe.py` compares character n-gram BM25, character unigram+bigram BM25,
-Jieba+BM25, full-query dense retrieval, entity-anchor dense retrieval, and naive
-RRF against the real corpus. `representations.py` compares current long-context,
-240-rune compact-context, and name-only embeddings on Typhoon SKIN hard negatives,
-all SDE regions, and Marauder-related records.
+This invokes the running debug API with the actual configured glossary/model.
+Default: one case; maximum: three. Tools/reranking follow active configuration.
+Private credential-redacted traces are saved only to ignored `.cache/`.
 
-Initial release `20261127T110709Z` observations for
-`开着台风进故土 762掠夺不及吾`:
-
-* Existing SQL tied the base Typhoon with over 70 longer Typhoon records and cut
-  it off by document-hash order. One-character aliases and token overlaps added
-  unrelated entries.
-* All three name-only BM25 variants recovered the Pochven glossary, Marauder
-  group, and base Typhoon in their top 10. Jieba did not beat character n-grams.
-* Anchor `台风` put the base Typhoon third in dense retrieval; `掠夺` put the
-  Marauder group first. Full-query dense retrieval put them ninth and first.
-* Even a dense `Pochven` query did not return the official region in the top 40
-  with long-document embeddings. Cross-lingual lexical alias expansion is needed.
-* Naive equal-weight RRF over all full/anchor result lists introduced more noise;
-  production keeps surface/entity evidence dominant instead.
-* Among hard negatives, name-only embeddings ranked Typhoon and Pochven first.
-  Compact names + 240 context runes also ranked both first, while preserving some
-  description signal for paraphrases. The production representation therefore
-  uses `translation-v2-compact`, not names-only vectors.
-
-## Options not adopted
-
-* **Generic word segmentation (Jieba):** no improvement over character n-grams on
-  the target query; EVE's own multilingual dictionary is more useful for unknown
-  proper names and avoids a production NLP dependency.
-* **LLM query rewriting/expansion:** extra latency, cost, and nondeterminism for
-  anchors already available in the authorized glossary/SDE names.
-* **Naive multi-query RRF:** reduced precision by giving every noisy dense lane
-  equal weight. Entity evidence must remain dominant.
-* **Learned sparse retrieval, SPLADE/ColBERT-style late interaction, or a new
-  local cross-encoder:** potentially useful later, but they cannot repair target
-  documents excluded before reranking. They need a representative labeled eval
-  set and a new model/index lifecycle; the measured lexical/representation bugs
-  should be fixed first.
-
-These are targeted engineering probes, not a statistically valid retrieval
-benchmark. Add real user queries with expected entities and hard negatives before
-claiming broad quality improvements. Production remains Go; Python/Jieba/BM25 are
-only experiment dependencies managed by `uv` in `.cache/uv`.
+`TestDictionaryAliasLiveSmoke` separately tests an explicitly supplied in-memory
+alias fixture, without modifying real CSVs. It is opt-in via
+`EVE_TRAN_DICTIONARY_LIVE_CONFIG` and `EVE_TRAN_DICTIONARY_CORPUS`, not the normal
+suite. It must not be mistaken for a real-glossary or inferred-alias result.

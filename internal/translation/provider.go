@@ -11,7 +11,6 @@ import (
 	"eve-tran/internal/config"
 	"eve-tran/internal/debugtrace"
 	"eve-tran/internal/glossary"
-	"eve-tran/internal/retrieval"
 	"eve-tran/internal/termbase"
 
 	"github.com/cloudwego/eino-ext/components/model/claude"
@@ -224,7 +223,15 @@ func (e *Eino) Translate(ctx context.Context, request Request, terms []glossary.
 	strategy := plan.Strategy
 	source := request.Retriever
 	if source == nil {
-		source = retrieval.Memory(terms)
+		entries := make([]termbase.Entry, 0, len(terms))
+		for _, term := range terms {
+			entries = append(entries, termbase.Entry{Term: term, Table: "glossary"})
+		}
+		index, buildErr := termbase.New(ctx, entries)
+		if buildErr != nil {
+			return Result{}, fmt.Errorf("could not build terminology dictionary: %w", buildErr)
+		}
+		source = termbase.Engine{Glossary: index, Options: termbase.Defaults()}
 	}
 	var candidates []glossary.Term
 	var dictionary *termbase.Result

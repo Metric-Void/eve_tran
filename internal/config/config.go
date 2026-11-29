@@ -29,7 +29,6 @@ type Config struct {
 	Database   Database          `yaml:"database"`
 	Rerank     Rerank            `yaml:"rerank"`
 	SDE        SDE               `yaml:"sde"`
-	Embedding  Embedding         `yaml:"embedding"`
 	Debug      Debug             `yaml:"debug"`
 	Retrieval  termbase.Options  `yaml:"retrieval"`
 }
@@ -132,14 +131,12 @@ type Database struct {
 }
 
 type Rerank struct {
-	Enabled        bool          `yaml:"enabled"`
-	Endpoint       string        `yaml:"endpoint"`
-	APIKeyEnv      string        `yaml:"api_key_env"`
-	APIKeyFile     string        `yaml:"api_key_file"`
-	Model          string        `yaml:"model"`
-	Timeout        time.Duration `yaml:"timeout"`
-	CandidateLimit int           `yaml:"candidate_limit"`
-	TopN           int           `yaml:"top_n"`
+	Enabled    bool          `yaml:"enabled"`
+	Endpoint   string        `yaml:"endpoint"`
+	APIKeyEnv  string        `yaml:"api_key_env"`
+	APIKeyFile string        `yaml:"api_key_file"`
+	Model      string        `yaml:"model"`
+	Timeout    time.Duration `yaml:"timeout"`
 }
 
 type SDE struct {
@@ -151,54 +148,6 @@ type SDE struct {
 	SyncTimeout    time.Duration `yaml:"sync_timeout"`
 	MaxTableBytes  int64         `yaml:"max_table_bytes"`
 	MaxRecords     int           `yaml:"max_records"`
-}
-
-// Embedding is independent of the chat/rerank providers. Endpoint is the full
-// OpenAI-compatible embeddings URL; credentials are optional for trusted hosts.
-type Embedding struct {
-	Enabled        bool          `yaml:"enabled"`
-	Endpoint       string        `yaml:"endpoint"`
-	Model          string        `yaml:"model"`
-	APIKeyEnv      string        `yaml:"api_key_env"`
-	APIKeyFile     string        `yaml:"api_key_file"`
-	Dimensions     int           `yaml:"dimensions"`
-	SendDimensions bool          `yaml:"send_dimensions"`
-	Timeout        time.Duration `yaml:"timeout"`
-	BatchSize      int           `yaml:"batch_size"`
-	MaxInputRunes  int           `yaml:"max_input_runes"`
-	DocumentPrefix string        `yaml:"document_prefix"`
-	QueryPrefix    string        `yaml:"query_prefix"`
-	Preprocessing  string        `yaml:"preprocessing"`
-	IndexTimeout   time.Duration `yaml:"index_timeout"`
-	PollInterval   time.Duration `yaml:"poll_interval"`
-	MaxBatches     int           `yaml:"max_batches"`
-}
-
-func (c Embedding) Validate() error {
-	if c.Dimensions < 1 || c.Dimensions > 16000 || c.BatchSize < 1 || c.BatchSize > 128 ||
-		c.MaxInputRunes < 256 || c.MaxInputRunes > 16000 || c.Timeout <= 0 || c.Timeout > time.Minute ||
-		c.IndexTimeout <= 0 || c.IndexTimeout > 30*time.Minute ||
-		c.PollInterval < time.Second || c.PollInterval > time.Hour || c.MaxBatches < 1 || c.MaxBatches > 1000 {
-		return errors.New("invalid embedding dimensions, input, batch, or time budgets")
-	}
-	if (c.Preprocessing != "translation-v1" && c.Preprocessing != "translation-v2-compact") || len(c.DocumentPrefix) > 256 || len(c.QueryPrefix) > 256 ||
-		strings.ContainsRune(c.DocumentPrefix+c.QueryPrefix, 0) {
-		return errors.New("unsupported embedding preprocessing or prefixes")
-	}
-	if err := validateCredential(c.APIKeyEnv, c.APIKeyFile); err != nil {
-		return err
-	}
-	if c.Enabled || c.Endpoint != "" {
-		u, err := url.Parse(c.Endpoint)
-		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" ||
-			u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-			return errors.New("embedding.endpoint must be a credential-free HTTP(S) URL")
-		}
-	}
-	if c.Enabled && (strings.TrimSpace(c.Model) == "" || len(c.Model) > 256) {
-		return errors.New("enabled embeddings require a bounded nonempty model")
-	}
-	return nil
 }
 
 func (c SDE) Options() sde.Options {
@@ -225,14 +174,9 @@ func Defaults() Config {
 		Server:     Server{Address: "127.0.0.1:8080", MaxBodyBytes: 65536},
 		Glossaries: map[string]string{},
 		Database:   Database{URLEnv: "EVE_TRAN_DATABASE_URL", ConnectTimeout: 10 * time.Second, MigrationTimeout: 2 * time.Minute},
-		Rerank:     Rerank{Timeout: 5 * time.Second, CandidateLimit: 40, TopN: 20},
+		Rerank:     Rerank{Timeout: 5 * time.Second},
 		Debug:      Debug{Address: "127.0.0.1:8081"},
 		Retrieval:  termbase.Defaults(),
-		Embedding: Embedding{
-			Dimensions: 1536, Timeout: 10 * time.Second, BatchSize: 32, MaxInputRunes: 4096,
-			Preprocessing: "translation-v2-compact", IndexTimeout: 15 * time.Minute,
-			PollInterval: time.Minute, MaxBatches: 100,
-		},
 		SDE: SDE{
 			ManifestURL: "https://sde.evetech.net/tranquility/latest/",
 			Tables:      sde.DefaultTables(), PollInterval: time.Hour,
@@ -314,7 +258,7 @@ func Load(path string) (Config, error) {
 			cfg.Glossaries[scope] = filepath.Join(filepath.Dir(path), name)
 		}
 	}
-	for _, secretPath := range []*string{&cfg.LLM.APIKeyFile, &cfg.Rerank.APIKeyFile, &cfg.Embedding.APIKeyFile} {
+	for _, secretPath := range []*string{&cfg.LLM.APIKeyFile, &cfg.Rerank.APIKeyFile} {
 		if *secretPath != "" && !filepath.IsAbs(*secretPath) {
 			*secretPath = filepath.Join(filepath.Dir(path), *secretPath)
 		}
@@ -326,8 +270,8 @@ func (c Config) Validate() error {
 	if err := c.Retrieval.Validate(); err != nil {
 		return err
 	}
-	if c.Retrieval.RerankAmbiguous && (!c.Rerank.Enabled || c.Retrieval.Mode != "dictionary") {
-		return errors.New("retrieval.rerank_ambiguous requires dictionary mode and rerank.enabled")
+	if c.Retrieval.RerankAmbiguous && !c.Rerank.Enabled {
+		return errors.New("retrieval.rerank_ambiguous requires rerank.enabled")
 	}
 	if _, port, err := net.SplitHostPort(c.Server.Address); err != nil || port == "" {
 		return errors.New("server.address must be host:port")
@@ -388,12 +332,6 @@ func (c Config) Validate() error {
 	}
 	if c.SDE.Enabled && !c.Database.Enabled {
 		return errors.New("SDE synchronization requires the PostgreSQL database")
-	}
-	if err := c.Embedding.Validate(); err != nil {
-		return err
-	}
-	if c.Embedding.Enabled && !c.Database.Enabled {
-		return errors.New("embeddings require the PostgreSQL database")
 	}
 	return c.LLM.Validate()
 }
@@ -471,10 +409,8 @@ func (c LLM) Validate() error {
 }
 
 func (c Rerank) Validate() error {
-	if c.Timeout <= 0 || c.Timeout > time.Minute ||
-		c.CandidateLimit < 1 || c.CandidateLimit > 128 ||
-		c.TopN < 1 || c.TopN > c.CandidateLimit {
-		return errors.New("rerank requires a bounded timeout and 1 <= top_n <= candidate_limit <= 128")
+	if c.Timeout <= 0 || c.Timeout > time.Minute {
+		return errors.New("rerank.timeout must be positive and at most 1m")
 	}
 	if err := validateCredential(c.APIKeyEnv, c.APIKeyFile); err != nil {
 		return err

@@ -1,5 +1,11 @@
 # Dictionary-first retrieval: execution plan
 
+**Current status:** P0–P5 are complete. After the user saved the real glossary
+aliases, retrieval covered 3/3, 5/5, and 5/5 reference targets; all three live
+translations passed. The superseded embedding/hybrid/SQL-token runtime and
+its configuration have now been removed. The chronology below records earlier
+intermediate states, not current configuration instructions.
+
 ## Goal and boundaries
 
 Find all relevant terminology mentions in chats and short paragraphs, attach
@@ -33,6 +39,9 @@ explicitly for an experiment. No EVE-specific suffix or ship-name rules.
 - [x] P5: run regression/security/SQL/race tests, real-corpus retrieval checks
   and bounded translation smoke tests where useful. Update configuration/docs
   and checkpoint the working result.
+- [x] P6: verify user-supplied real aliases; remove superseded runtime code,
+  configuration, obsolete probes and dependencies; retain migration history and
+  stored caches without destructive database changes.
 
 ## Proposed algorithm
 
@@ -163,3 +172,38 @@ heap is about 300 MiB, and default example lookups remain about 1/4/31 ms locall
 
 Debug is deployed in dictionary mode; Adminer/database stay running. Only the
 isolated test database is stopped after verification. Checkpoints remain local.
+
+### P6: real glossary validation and retirement of the old pipeline
+
+The saved CSV initially had two `dictor` IDs; renamed the English alias row to
+`dictor_en_alias` without changing its names, slang, or policy. Reload then
+activated all aliases. The three live debug API translations passed, including
+the Pochven/Vengeance/Jaguar/Interdictor/Maulus Navy Issue fleet. Each used one
+model request and zero query-embedding calls; no commentary leaked in these
+responses. These are narrow observed results, not a general guarantee.
+
+The updated 52,068-entry corpus recovers 3/3, 5/5, and 5/5 targets at approximately
+1/4/8 ms. Its 72-name paragraph still covers 72/72 at the default payload budget
+(additional senses can be visibly omitted); post-GC evaluator heap is ~301 MiB.
+The Python export now reads active SDE/imported glossary generations directly,
+not an old vector manifest, and makes no embedding calls.
+
+Removed runtime embedding clients/indexing/readiness, vector/RRF/SQL lexical
+queries, English-only query anchors, class-suffix/cosmetic-family heuristics,
+old vector-only tests/probes, and the pgvector Go dependency. The translator's
+standalone fallback also builds a dictionary, rather than retaining the old
+in-memory heuristic matcher. Optional contextual per-mention reranking remains.
+YAML no longer accepts `embedding`, `retrieval.mode`, `rerank.candidate_limit`,
+or `rerank.top_n`; updated the local ignored config, example, Compose environment,
+API descriptions, debug UI and current documentation. Added explicit rejection
+tests and a pinned-alias reload regression.
+
+Historical SQL migrations, legacy columns and stored vectors remain intact; no
+DROP, cache reset, vector recalculation, or private-config commit is involved.
+Old implementation logs are marked historical; Git preserves removed experiments.
+
+Final verification after retirement: the full Compose race-enabled SQL suite,
+`go vet ./...`, and `git diff --check` pass. The rebuilt debug service is healthy.
+A further three real API calls against that cleaned runtime again translated all
+reference cases correctly (one model call each, no query embeddings, no warnings).
+The persistent debug database/Adminer remain running; only `db-test` is stopped.

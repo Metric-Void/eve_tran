@@ -2,15 +2,18 @@
 
 ## Default behavior
 
-`retrieval.mode: dictionary` is the default. The translator automatically matches
+The translator automatically matches
 the entire source message against authorized names/slang before its first model
-call. Dictionary lookups do not require embeddings, and do not make embedding
-requests. If `embedding.enabled` is still true, its explicitly configured
-background indexing can continue independently; disable it to avoid that work.
+call. Lookup is entirely local: there is no embedding client, query embedding,
+background vector indexer, or hybrid retrieval mode.
 
-The experimental `retrieval.mode: hybrid` path remains available for comparison.
-It uses the older lexical/vector/RRF pipeline and requires a compatible complete
-embedding index when embeddings are enabled. It is not the dictionary default.
+When upgrading, remove `embedding`, `retrieval.mode`,
+`rerank.candidate_limit`, and `rerank.top_n` from YAML. Configuration is strict:
+removed settings fail validation rather than silently doing nothing. Reranking
+budgets now come only from the per-mention settings in `retrieval`.
+Historical SQL migrations and stored vector caches are retained without writes
+or deletion; the runtime no longer uses them. Existing databases need no vector
+recalculation.
 
 ## Data and algorithm
 
@@ -109,9 +112,11 @@ by this implementation; very short Chinese names need more than trigram matching
 ## Findings and limitations
 
 The actual 52,064-entry corpus yielded 3/3 first-example terms, 5/5 order terms,
-and 2/5 fleet terms without vectors. The fleet's missing `故故`, `轻拦`, and
-`海毛鲁斯` are not official names or current glossary aliases. An explicitly
-supplied alias ablation recovered 5/5; those aliases were not added to real CSVs.
+and 2/5 fleet terms before alias additions. An explicitly supplied alias ablation
+recovered 5/5. Subsequently the user added `故故`, `轻拦`, and `海毛鲁斯` to the
+real glossary, and all three real API reference translations passed, including
+Pochven/Vengeance/Jaguar/Interdictor/Maulus Navy Issue for the fleet sentence.
+Each used one model request, without query embeddings or unsolicited commentary.
 Semantic slang equivalence cannot be inferred reliably by spelling distance.
 
 Synthetic long-input testing covers 72 known terms rather than a global first

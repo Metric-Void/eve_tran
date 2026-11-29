@@ -105,3 +105,48 @@ func TestConcurrentSnapshots(t *testing.T) {
 	}
 	workers.Wait()
 }
+
+func TestGlossaryAliasReloadPinsDictionarySnapshots(t *testing.T) {
+	dir := t.TempDir()
+	words, path := filepath.Join(dir, "words.csv"), filepath.Join(dir, "config.yaml")
+	write := func(contents string) {
+		t.Helper()
+		if err := os.WriteFile(words, []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("id,en,slang\nregion,Haven,OldNest\n")
+	if err := os.WriteFile(path, []byte("glossaries:\n  shared: words.csv\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	store, err := New(ctx, path, func(context.Context, config.LLM) (translation.Translator, error) { return nil, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(store.Close)
+	old := store.Current()
+	write("id,en,slang\nregion,Haven,NewNest\n")
+	if err := store.Reload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	current := store.Current()
+	if old.glossaryDictionaries["shared"] == current.glossaryDictionaries["shared"] {
+		t.Fatal("changed CSV retained its old name index")
+	}
+	for _, check := range []struct {
+		snapshot *Snapshot
+		query    string
+		want     int
+	}{{old, "OldNest", 1}, {old, "NewNest", 0}, {current, "OldNest", 0}, {current, "NewNest", 1}} {
+		docs, err := check.snapshot.Searcher("shared").Search(ctx, check.query, 10)
+		if err != nil || len(docs) != check.want {
+			t.Fatalf("alias snapshot lookup %s: %v %v", check.query, docs, err)
+		}
+	}
+	// Invalid duplicate rows must not replace the last-good dictionary.
+	write("id,en,slang\nregion,Haven,NewNest\nregion,Haven,AnotherNest\n")
+	if err := store.Reload(ctx); err == nil || store.Current() != current {
+		t.Fatal("invalid alias import replaced active dictionary")
+	}
+}

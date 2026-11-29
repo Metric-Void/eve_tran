@@ -187,7 +187,6 @@ func TestConfiguredOpenRouter(t *testing.T) {
 	cfg.LLM.OutputRepairAttempts = 0
 	cfg.Rerank.Enabled = false // Never spend on a second provider during chat smoke.
 	cfg.Retrieval.RerankAmbiguous = false
-	cfg.Embedding.Enabled = false // Never start corpus indexing from a chat smoke.
 	cfg.SDE.Enabled = false
 	t.Setenv("EVE_TRAN_DATABASE_URL", "") // Prevent a host URL overriding the isolated test URL.
 	// Keep all provider-visible data public and reproducible, including when

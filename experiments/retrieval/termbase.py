@@ -1,11 +1,10 @@
 # /// script
 # requires-python = ">=3.12,<3.15"
-# dependencies = ["pyahocorasick==2.2.0", "rapidfuzz==3.14.3", "numpy>=2,<3", "pyyaml>=6,<7"]
+# dependencies = ["pyahocorasick==2.2.0", "rapidfuzz==3.14.3"]
 # ///
 """Read-only, dictionary-first experiment. No production code or DB writes.
 
 uv run experiments/retrieval/termbase.py --output .cache/termbase.json
-Pass --dense to compare the current local embedding index (local HTTP only).
 --alias-ablation explicitly supplies example aliases; never treats them as inferred.
 """
 from __future__ import annotations
@@ -15,19 +14,14 @@ import collections
 import csv
 import io
 import json
-import math
 import pathlib
 import re
 import subprocess
 import time
 import unicodedata
-import urllib.parse
-import urllib.request
 from dataclasses import dataclass
 
 import ahocorasick
-import numpy as np
-import yaml
 from rapidfuzz.distance import Levenshtein
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -71,14 +65,21 @@ class Name:
     provenance: str
 
 
-def load_corpus(scope: str, preprocessing: str) -> tuple[list[Entry], dict]:
-    indexes = sql(f"""SELECT i.index_id,i.profile,i.glossary_generation,i.sde_generation,
-      p.model,p.dimensions,p.preprocessing FROM embedding_indexes i JOIN embedding_profiles p USING(profile)
-      WHERE i.complete AND p.preprocessing={literal(preprocessing)}
-      ORDER BY i.completed_at DESC LIMIT 1""")
-    if not indexes:
-        raise RuntimeError(f"No complete index for {preprocessing}")
-    index = indexes[0]
+def load_corpus(scope: str, sde_generation: str, glossary_generation: str) -> tuple[list[Entry], dict]:
+    if not sde_generation:
+        active = sql("SELECT generation FROM sde_active ORDER BY checked_at DESC LIMIT 1")
+        if not active:
+            raise RuntimeError("No active SDE generation")
+        sde_generation = active[0]["generation"]
+    if not glossary_generation:
+        active = sql(f"""SELECT g.revision FROM glossary_generations g
+          WHERE EXISTS (SELECT 1 FROM glossary_documents d WHERE d.generation=g.revision
+                        AND d.scope={literal(scope)})
+          ORDER BY g.created_at DESC LIMIT 1""")
+        if not active:
+            raise RuntimeError("No imported glossary generation for this scope")
+        glossary_generation = active[0]["revision"]
+    index = {"sde_generation": sde_generation, "glossary_generation": glossary_generation}
     records = sql(f"""SELECT d.table_name,e.document_key,e.document
       FROM sde_dataset_tables d JOIN sde_documents e USING(table_key)
       WHERE d.generation={literal(index['sde_generation'])} ORDER BY d.table_name,e.document_key""")
@@ -297,44 +298,6 @@ def audit(dictionary: Dictionary, case: dict, hits: list[dict]) -> dict:
                                       for i, score, name in h["candidates"]]} for h in hits]}
 
 
-def dense_comparison(config_path: str, index: dict, entries: list[Entry], cases: list[dict]) -> list[dict]:
-    # Read only the embedding section; never print the full config or secrets.
-    cfg = yaml.safe_load(pathlib.Path(config_path).read_text()).get("embedding", {})
-    endpoint = cfg["endpoint"]
-    parsed = urllib.parse.urlparse(endpoint)
-    if parsed.scheme != "http" or parsed.username or parsed.password or parsed.query:
-        raise ValueError("Experiment permits credential-free local HTTP embedding endpoints only")
-    prefix = cfg.get("query_prefix", "")
-    vectors = []
-    for start in range(0, len(cases), cfg.get("batch_size", 32)):
-        texts = [prefix + c["text"] for c in cases[start:start+cfg.get("batch_size", 32)]]
-        req = urllib.request.Request(endpoint, data=json.dumps({
-            "model": cfg["model"], "input": texts, "encoding_format": "float"
-        }).encode(), headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=120) as response:
-            batch = json.load(response)["data"]
-        vectors.extend(item["embedding"] for item in sorted(batch, key=lambda item: item["index"]))
-    output = []
-    for case, vector in zip(cases, vectors):
-        encoded = "[" + ",".join(format(v, ".9g") for v in vector) + "]"
-        started = time.perf_counter()
-        ranked = sql(f"""SELECT m.document_id,1-(c.embedding <=> {literal(encoded)}::vector) score
-          FROM embedding_index_documents m JOIN embedding_indexes i USING(index_id)
-          JOIN embedding_cache c ON c.profile=i.profile AND c.scope=m.scope AND c.content_hash=m.content_hash
-          WHERE m.index_id={literal(index['index_id'])} AND (m.source='sde' OR m.scope='shared')
-          ORDER BY c.embedding <=> {literal(encoded)}::vector LIMIT 40""")
-        keys = [r["document_id"].removeprefix("sde:") for r in ranked]
-        targets = []
-        for target in case["expected"]:
-            candidates = {e.key for e in entries if matches(e, target)}
-            ranks = [i+1 for i, key in enumerate(keys) if key in candidates]
-            targets.append({"mention": target["mention"], "target": target["en"], "rank": min(ranks) if ranks else None})
-        output.append({"id": case["id"], "covered_at_40": sum(t["rank"] is not None for t in targets),
-                       "expected": len(targets), "targets": targets,
-                       "search_ms": round((time.perf_counter()-started)*1000, 1)})
-    return output
-
-
 def synthetic_long(entries: list[Entry], count: int = 72) -> dict:
     # Deterministic unseen official names, including cosmetics, spread across a
     # paragraph. Exact full-name coverage must not require semantic inference.
@@ -355,15 +318,14 @@ def main():
     parser.add_argument("--languages", default="zh,en")
     parser.add_argument("--top-per-mention", type=int, default=3)
     parser.add_argument("--fuzzy-threshold", type=float, default=0.60)
-    parser.add_argument("--preprocessing", default="translation-v2-compact")
+    parser.add_argument("--sde-generation", default="")
+    parser.add_argument("--glossary-generation", default="")
     parser.add_argument("--alias-ablation", action="store_true")
-    parser.add_argument("--dense", action="store_true")
-    parser.add_argument("--config", default=str(ROOT/"config.yaml"))
     parser.add_argument("--output", default=".cache/termbase.json")
     parser.add_argument("--export-corpus", default="")
     args = parser.parse_args()
     fixture = json.loads((pathlib.Path(__file__).with_name("termbase_cases.json")).read_text())
-    entries, index = load_corpus(args.scope, args.preprocessing)
+    entries, index = load_corpus(args.scope, args.sde_generation, args.glossary_generation)
     if args.export_corpus:
         path = pathlib.Path(args.export_corpus)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -379,7 +341,7 @@ def main():
     report = {"corpus_entries": len(entries), "name_rows": len(dictionary.names),
               "unique_names": len(dictionary.by_text), "supplied_aliases": bool(aliases),
               "index_build_ms": round((time.perf_counter()-started)*1000, 1),
-              "index": index["index_id"], "scope": args.scope,
+              "generations": index, "scope": args.scope,
               "configuration": {"top_per_mention": args.top_per_mention, "fuzzy_threshold": args.fuzzy_threshold},
               "examples": {}, "lookups": [], "negatives": []}
     cases = fixture["reference_cases"]
@@ -423,11 +385,6 @@ def main():
         report["negatives"].append({"text": text, "lookup_ms": round((time.perf_counter()-started)*1000, 1),
                                     "spans": [h["span"] for h in hits],
                                     "candidates": [entries[i].label() for h in hits for i, _, _ in h["candidates"]]})
-    if args.dense:
-        report["dense_full_sentence"] = dense_comparison(args.config, index, entries, cases)
-        mention_cases = [{"id": c["id"]+"/"+t["mention"], "text": t["mention"], "expected": [t]}
-                         for c in cases for t in c["expected"]]
-        report["dense_known_mentions_oracle_segmentation"] = dense_comparison(args.config, index, entries, mention_cases)
     path = pathlib.Path(args.output)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(report, ensure_ascii=False, indent=2)+"\n")
@@ -438,8 +395,6 @@ def main():
             print("  missing:", [t["target"] for t in result["targets"] if not t["found"]])
     for result in long_results:
         print(f"long global_limit={result['global_limit']} coverage={result['covered']}/{result['expected']} ms={result['lookup_ms']}")
-    for result in report.get("dense_full_sentence", []):
-        print(f"dense {result['id']} coverage@40={result['covered_at_40']}/{result['expected']}")
     print(f"Detailed report saved to {path}")
 
 

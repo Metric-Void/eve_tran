@@ -1,4 +1,4 @@
-// Package postgres persists immutable scoped glossary generations and embeddings.
+// Package postgres persists immutable scoped glossary and SDE generations.
 package postgres
 
 import (
@@ -9,18 +9,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
-	"sort"
-	"strings"
 	"time"
 
 	"eve-tran/internal/glossary"
-	"eve-tran/internal/retrieval"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	pgvector "github.com/pgvector/pgvector-go"
-	pgxvector "github.com/pgvector/pgvector-go/pgx"
 )
 
 //go:embed migrations/*.sql
@@ -51,7 +45,6 @@ func OpenWithTimeouts(ctx context.Context, dsn string, connectTimeout, migration
 		return nil, errors.New("invalid database connection configuration")
 	}
 	cfg.MaxConns, cfg.MaxConnIdleTime = 4, 5*time.Minute
-	cfg.AfterConnect = pgxvector.RegisterTypes
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, errors.New("could not construct database pool")
@@ -71,10 +64,11 @@ func migrate(ctx context.Context, conn *pgx.Conn) error {
 		return err
 	}
 	defer tx.Rollback(context.Background())
-	// Serialize extension and migration initialization across application instances.
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(736294018)`); err != nil {
 		return err
 	}
+	// Historical migrations still declare vector tables. Retain their schema
+	// and cached data without keeping vector clients or search code in the app.
 	if _, err := tx.Exec(ctx, `CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
 		CREATE TABLE IF NOT EXISTS schema_migrations (
 			version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now()
@@ -140,137 +134,17 @@ func (s *Store) Import(ctx context.Context, snapshot *glossary.Snapshot, scopes 
 			if err != nil {
 				return err
 			}
-			content := term.Context + " " + term.Slang
-			languages := make([]string, 0, len(term.Names))
-			for lang := range term.Names {
-				languages = append(languages, lang)
-			}
-			sort.Strings(languages)
-			for _, lang := range languages {
-				content += " " + term.Names[lang]
-			}
 			hash := sha256.Sum256(data)
+			// The historical tokens column is intentionally empty. Search keys
+			// are projected transactionally into glossary_names, not descriptions.
 			if _, err := tx.Exec(ctx, `INSERT INTO glossary_documents
 				(generation,scope,document_id,document,tokens,content_hash)
 				VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`,
-				snapshot.Revision, scope, term.ID, data, retrieval.Tokens(content),
+				snapshot.Revision, scope, term.ID, data, []string{},
 				hex.EncodeToString(hash[:])); err != nil {
 				return err
 			}
 		}
 	}
 	return tx.Commit(ctx)
-}
-
-func (s *Store) Scoped(generation, scope string) retrieval.Searcher {
-	return retrieval.SearchFunc(func(ctx context.Context, query string, limit int) ([]glossary.Term, error) {
-		return s.Search(ctx, generation, scope, query, limit, nil)
-	})
-}
-
-type VectorQuery struct {
-	Model  string
-	Vector []float32
-}
-
-func validateVector(vector []float32) error {
-	if len(vector) == 0 || len(vector) > 16000 {
-		return errors.New("vector dimensions must be between 1 and 16000")
-	}
-	var norm float64
-	for _, value := range vector {
-		if math.IsNaN(float64(value)) || math.IsInf(float64(value), 0) {
-			return errors.New("vector contains a nonfinite value")
-		}
-		norm += float64(value) * float64(value)
-	}
-	if norm == 0 {
-		return errors.New("cosine vectors must have nonzero norm")
-	}
-	return nil
-}
-
-func (s *Store) PutEmbedding(ctx context.Context, generation, scope, id, model string, vector []float32) error {
-	if strings.TrimSpace(model) == "" {
-		return errors.New("embedding model is required")
-	}
-	if err := validateVector(vector); err != nil {
-		return err
-	}
-	_, err := s.pool.Exec(ctx, `INSERT INTO document_embeddings
-		(generation,scope,document_id,model,dimensions,embedding) VALUES ($1,$2,$3,$4,$5,$6)
-		ON CONFLICT (generation,scope,document_id,model)
-		DO UPDATE SET dimensions=EXCLUDED.dimensions,embedding=EXCLUDED.embedding`,
-		generation, scope, id, model, len(vector), pgvector.NewVector(vector))
-	return err
-}
-
-// Search fuses lexical and optional dense results. Exact surface matches are
-// boosted as candidates, never used as deterministic text substitutions.
-func (s *Store) Search(ctx context.Context, generation, scope, query string, limit int, vector *VectorQuery) ([]glossary.Term, error) {
-	if limit < 1 {
-		return []glossary.Term{}, nil
-	}
-	limit = min(limit, 128)
-	rows, err := s.pool.Query(ctx, `SELECT document FROM glossary_documents d
-		WHERE generation=$1 AND scope=$2 AND tokens && $3::text[]
-			AND (NOT EXISTS(SELECT 1 FROM unnest($3::text[]) q WHERE char_length(q)>=2)
-				OR EXISTS(SELECT 1 FROM unnest(d.tokens) t WHERE t=ANY($3) AND char_length(t)>=2))
-		ORDER BY GREATEST((SELECT COALESCE(max(CASE
-			WHEN char_length(n.value)>=2 AND strpos(lower($4::text),lower(n.value))>0 THEN 1000000+char_length(n.value)
-			WHEN strpos(n.value,'级')>2 AND strpos(lower($4::text),lower(left(n.value,strpos(n.value,'级')-1)))>0 THEN strpos(n.value,'级')-1
-			WHEN strpos(n.value,'舰')>2 AND strpos(lower($4::text),lower(left(n.value,strpos(n.value,'舰')-1)))>0 THEN strpos(n.value,'舰')-1
-			ELSE 0 END),0) FROM jsonb_each_text(document->'names') n),
-			CASE WHEN char_length(document->>'slang')>=2 AND strpos(lower($4::text),lower(document->>'slang'))>0
-				THEN 1000000+char_length(document->>'slang') ELSE 0 END) DESC,
-			cardinality(ARRAY(SELECT token FROM (SELECT unnest(d.tokens) INTERSECT SELECT unnest($3::text[])) matched(token) WHERE char_length(token)>=2)) DESC,
-			char_length((document->'names')::text),document_id LIMIT $5`,
-		generation, scope, retrieval.Tokens(query), query, limit)
-	if err != nil {
-		return nil, err
-	}
-	lexical, err := scanTerms(rows)
-	if err != nil {
-		return nil, err
-	}
-	lists := [][]glossary.Term{lexical}
-	if vector != nil {
-		if err := validateVector(vector.Vector); err != nil || vector.Model == "" {
-			return nil, errors.New("invalid query embedding")
-		}
-		rows, err := s.pool.Query(ctx, `WITH filtered AS MATERIALIZED (
-			SELECT document_id,embedding FROM document_embeddings
-			WHERE generation=$1 AND scope=$2 AND model=$3 AND dimensions=$4
-		)
-		SELECT d.document FROM filtered e JOIN glossary_documents d
-			ON d.generation=$1 AND d.scope=$2 AND d.document_id=e.document_id
-		ORDER BY e.embedding <=> $5, d.document_id LIMIT $6`,
-			generation, scope, vector.Model, len(vector.Vector), pgvector.NewVector(vector.Vector), limit)
-		if err != nil {
-			return nil, err
-		}
-		dense, err := scanTerms(rows)
-		if err != nil {
-			return nil, err
-		}
-		lists = append(lists, dense)
-	}
-	return retrieval.FuseContext(ctx, query, limit, lists...), nil
-}
-
-func scanTerms(rows pgx.Rows) ([]glossary.Term, error) {
-	defer rows.Close()
-	terms := []glossary.Term{}
-	for rows.Next() {
-		var data []byte
-		if err := rows.Scan(&data); err != nil {
-			return nil, err
-		}
-		var term glossary.Term
-		if err := json.Unmarshal(data, &term); err != nil {
-			return nil, err
-		}
-		terms = append(terms, term)
-	}
-	return terms, rows.Err()
 }

@@ -67,35 +67,8 @@ sde:
   max_table_bytes: 536870912
   max_records: 500000
 
-# Independent OpenAI-compatible embeddings endpoint. Enabling can incur costs:
-# it indexes all selected SDE documents plus all configured glossary scopes.
-embedding:
-  enabled: false
-  endpoint: ""
-  model: ""
-  api_key_env: ""
-  # api_key_file: "secrets/embedding-key"
-  # Expected returned size, not an automatic resize. Native Qwen3 Embedding 8B:
-  # dimensions: 4096, send_dimensions: false. A mismatch logs WARN and fails.
-  dimensions: 1536
-  send_dimensions: false
-  timeout: 10s
-  batch_size: 32
-  max_input_runes: 4096
-  document_prefix: ""
-  query_prefix: ""
-  # Qwen query-only instruction (documents never receive an instruction):
-  # query_prefix: "Instruct: Retrieve EVE Online terminology entries matching entity names and their context; prioritize base ships, item groups, and regions over cosmetic variants.\nQuery: "
-  # Compact names + at most 240 context runes. Changing this rebuilds vectors.
-  preprocessing: translation-v2-compact
-  index_timeout: 15m
-  poll_interval: 1m
-  max_batches: 100
-
-# Dictionary-first terminology matching (the default). Descriptions are payload,
-# never name keys. Use mode: hybrid only for the legacy vector/RRF experiment.
+# Dictionary-first terminology matching. Descriptions are payload, never name keys.
 retrieval:
-  mode: dictionary
   fuzzy: true
   min_runes: 2
   max_span_runes: 48
@@ -119,7 +92,7 @@ retrieval:
   rerank_window_runes: 128
 
 # Independent Cohere-compatible POST endpoint; no calls when disabled.
-# In dictionary mode, also set retrieval.rerank_ambiguous to invoke this provider.
+# Also set retrieval.rerank_ambiguous to invoke this provider.
 rerank:
   enabled: false
   endpoint: ""
@@ -127,8 +100,6 @@ rerank:
   api_key_env: ""
   # api_key_file: "secrets/rerank-key"
   timeout: 5s
-  candidate_limit: 40
-  top_n: 20
 
 # Opt-in local server-rendered workbench. Compose's debug profile enables this.
 debug:

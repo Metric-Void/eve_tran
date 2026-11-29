@@ -1,5 +1,10 @@
 # Implementation milestones
 
+This is a historical implementation log. The embedding/hybrid and lexical
+retrieval slices below were subsequently superseded and their runtime code was
+removed. For current behavior/settings, use [architecture](architecture.md),
+[dictionary retrieval](dictionary-retrieval.md), and [deployment](deployment.md).
+
 ## Initial slice
 
 * Brief README and target architecture.
@@ -160,10 +165,9 @@ no model switching, hidden repair requests, or full-corpus indexing.
 Follow [the step-by-step plan](plan.md) for reviewed/live translation-quality
 evaluation, provider compatibility checks, and deployment hardening.
 
-The app uses memory exact-match/database lexical retrieval when embeddings are
-disabled, or actual HTTP document/query embeddings and hybrid database retrieval
-when enabled. Default tests use deterministic local embedding endpoints; paid calls
-require explicit live-test opt-in. Qwen/OpenRouter embedding compatibility is
-verified by the small smokes above, not a broad quality benchmark. The replacement
-chat model passes the narrow smoke; broader terminology quality is not verified. Language classification still
-relies on the configured LLM; no numerical confidence is exposed.
+The app now uses dictionary-first mention retrieval only. Three real reference
+translations pass after glossary aliases were added, and the real-corpus
+72-term paragraph retains all mentions under the default budget. Broader
+translation quality is not established. Language classification still relies on
+the configured LLM; no numerical confidence is exposed. The earlier provider and
+vector findings above are historical, not supported configuration instructions.

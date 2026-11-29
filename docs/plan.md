@@ -1,8 +1,9 @@
 # Step-by-step implementation plan
 
-This is the working plan, in dependency order. Status is updated as work lands.
-The architecture in `architecture.md` remains the target, not a claim that every
-component is already implemented.
+This records the original implementation milestones, including approaches later
+superseded. The embedding/hybrid and lexical retrieval runtime has been removed.
+See [dictionary retrieval plan](dictionary-retrieval-plan.md) for the completed
+replacement and [architecture](architecture.md) for current behavior.
 
 ## 1. Establish reproducible Compose infrastructure
 

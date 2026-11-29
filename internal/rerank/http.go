@@ -52,10 +52,12 @@ func (c *Client) Rerank(ctx context.Context, query string, docs []glossary.Term,
 	if len(docs) == 0 || topN <= 0 {
 		return []glossary.Term{}, nil
 	}
-	if len(docs) > c.settings.CandidateLimit || len(query) > 65536 {
-		return nil, errors.New("rerank input exceeds configured budget")
+	// Mention-group limits are configured by the dictionary caller. This bound
+	// is a transport safety ceiling, not a second global retrieval budget.
+	if len(docs) > 128 || len(query) > 65536 {
+		return nil, errors.New("rerank input exceeds transport budget")
 	}
-	topN = min(topN, c.settings.TopN, len(docs))
+	topN = min(topN, len(docs))
 	documents := make([]string, len(docs))
 	for i, doc := range docs {
 		data, err := json.Marshal(doc)

@@ -11,11 +11,9 @@ import (
 	"os"
 	"sort"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/text/language"
-	"golang.org/x/text/unicode/norm"
 )
 
 type Term struct {
@@ -194,130 +192,4 @@ func (s *Snapshot) ForScope(scope string) []Term {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
-}
-
-type SurfaceMatch struct {
-	Score       int
-	NameLength  int
-	RelaxedBase string
-}
-
-// MatchSurface finds terminology mentions without treating arbitrary CJK
-// unigrams as entities. EVE's class suffixes 级/舰 may be omitted in player
-// shorthand; exact longer names always outrank these relaxed base mentions.
-func MatchSurface(query string, term Term) SurfaceMatch {
-	query = normalize(query)
-	match := SurfaceMatch{NameLength: 1000000}
-	for _, name := range term.Names {
-		match.NameLength = min(match.NameLength, utf8.RuneCountInString(name))
-	}
-	for _, name := range term.Names {
-		candidate := normalize(name)
-		match = betterSurface(match, surfaceCandidate(query, candidate, true))
-	}
-	if candidate := surfaceCandidate(query, normalize(term.Slang), false); candidate.Score > match.Score {
-		candidate.NameLength = match.NameLength
-		match = candidate
-	}
-	return match
-}
-
-func surfaceCandidate(query, name string, allowRelaxed bool) SurfaceMatch {
-	if name == "" {
-		return SurfaceMatch{}
-	}
-	length := utf8.RuneCountInString(name)
-	if containsName(query, name) {
-		// A single CJK character is not a useful anchor in a longer sentence.
-		if length > 1 || normalize(strings.TrimSpace(query)) == name || !unicode.In([]rune(name)[0], unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul) {
-			return SurfaceMatch{Score: 1000000 + length}
-		}
-	}
-	if allowRelaxed && length >= 3 {
-		for _, suffix := range []string{"级", "舰"} {
-			if boundary := strings.Index(name, suffix); boundary > 0 {
-				base := name[:boundary]
-				if utf8.RuneCountInString(base) >= 2 && containsName(query, base) {
-					return SurfaceMatch{Score: utf8.RuneCountInString(base), RelaxedBase: base}
-				}
-			}
-		}
-	}
-	return SurfaceMatch{}
-}
-
-func betterSurface(current, candidate SurfaceMatch) SurfaceMatch {
-	if candidate.Score > current.Score ||
-		(candidate.Score == current.Score && candidate.Score > 0 && utf8.RuneCountInString(candidate.RelaxedBase) > utf8.RuneCountInString(current.RelaxedBase)) {
-		candidate.NameLength = current.NameLength
-		return candidate
-	}
-	return current
-}
-
-// Search generates candidates, never automatic substitutions. Prefer exact and
-// longer matches, then the shortest base entity for equivalent relaxed mentions.
-func Search(terms []Term, query string, limit int) []Term {
-	if limit <= 0 {
-		return []Term{}
-	}
-	type hit struct {
-		term  Term
-		match SurfaceMatch
-	}
-	var hits []hit
-	for _, term := range terms {
-		if match := MatchSurface(query, term); match.Score > 0 {
-			hits = append(hits, hit{term, match})
-		}
-	}
-	sort.Slice(hits, func(i, j int) bool {
-		if hits[i].match.Score != hits[j].match.Score {
-			return hits[i].match.Score > hits[j].match.Score
-		}
-		if hits[i].match.NameLength != hits[j].match.NameLength {
-			return hits[i].match.NameLength < hits[j].match.NameLength
-		}
-		return hits[i].term.ID < hits[j].term.ID
-	})
-	out := make([]Term, 0, min(limit, len(hits)))
-	for i := 0; i < len(hits) && i < limit; i++ {
-		out = append(out, hits[i].term)
-	}
-	return out
-}
-
-func normalize(s string) string { return strings.ToLower(norm.NFKC.String(s)) }
-
-func containsName(text, name string) bool {
-	if name == "" {
-		return false
-	}
-	first, _ := utf8.DecodeRuneInString(name)
-	last, _ := utf8.DecodeLastRuneInString(name)
-	for offset := 0; offset <= len(text)-len(name); {
-		found := strings.Index(text[offset:], name)
-		if found < 0 {
-			return false
-		}
-		start := offset + found
-		end := start + len(name)
-		before, after := rune(0), rune(0)
-		if start > 0 {
-			before, _ = utf8.DecodeLastRuneInString(text[:start])
-		}
-		if end < len(text) {
-			after, _ = utf8.DecodeRuneInString(text[end:])
-		}
-		if !(wordRune(first) && wordRune(before)) && !(wordRune(last) && wordRune(after)) {
-			return true
-		}
-		offset = start + 1
-	}
-	return false
-}
-
-func wordRune(r rune) bool {
-	return (unicode.IsLetter(r) || unicode.IsNumber(r) || r == '_') &&
-		!unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul)
 }

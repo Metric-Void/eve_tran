@@ -5,7 +5,6 @@ package termbase
 import "errors"
 
 type Options struct {
-	Mode                 string  `yaml:"mode" json:"mode"`
 	Fuzzy                bool    `yaml:"fuzzy" json:"fuzzy"`
 	MinRunes             int     `yaml:"min_runes" json:"min_runes"`
 	MaxSpanRunes         int     `yaml:"max_span_runes" json:"max_span_runes"`
@@ -29,7 +28,7 @@ type Options struct {
 }
 
 func Defaults() Options {
-	return Options{Mode: "dictionary", Fuzzy: true, MinRunes: 2, MaxSpanRunes: 48,
+	return Options{Fuzzy: true, MinRunes: 2, MaxSpanRunes: 48,
 		MinPrefixRatio: 0.5, MinEditSimilarity: 0.8, MinEditRunes: 4, MaxEdits: 2,
 		MinSubsequenceRatio: 0.65, MinSubsequenceRunes: 3,
 		CandidatesPerMention: 3, MaxMentions: 256, MaxCandidates: 256,
@@ -38,9 +37,6 @@ func Defaults() Options {
 }
 
 func (o Options) Validate() error {
-	if o.Mode != "dictionary" && o.Mode != "hybrid" {
-		return errors.New("retrieval.mode must be dictionary or hybrid")
-	}
 	if o.MinRunes < 1 || o.MinRunes > 8 || o.MaxSpanRunes < o.MinRunes || o.MaxSpanRunes > 256 ||
 		!(o.MinPrefixRatio > 0 && o.MinPrefixRatio <= 1) || !(o.MinEditSimilarity > 0 && o.MinEditSimilarity <= 1) ||
 		o.MinEditRunes < 2 || o.MinEditRunes > 64 || o.MaxEdits < 0 || o.MaxEdits > 4 ||

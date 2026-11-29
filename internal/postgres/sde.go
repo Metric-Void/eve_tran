@@ -7,12 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
-	"eve-tran/internal/glossary"
-	"eve-tran/internal/retrieval"
 	"eve-tran/internal/sde"
 
 	"github.com/jackc/pgx/v5"
@@ -187,14 +184,8 @@ func (s *Store) stageSDE(ctx context.Context, connection interface {
 			if err != nil {
 				return err
 			}
-			names := make([]string, 0, len(doc.Names))
-			for _, name := range doc.Names {
-				names = append(names, name)
-			}
-			sort.Strings(names)
-			// Put localized names before context so the bounded lexical tokenizer
-			// cannot discard names in favor of a long description.
-			rows = append(rows, []any{plan.key, key, data, retrieval.Tokens(strings.Join(names, " ") + " " + doc.Context)})
+			// Name projections, not description tokens, are the lookup keys.
+			rows = append(rows, []any{plan.key, key, data, []string{}})
 			documents++
 			if len(rows) == cap(rows) {
 				return flush()
@@ -248,88 +239,4 @@ func (s *Store) stageSDE(ctx context.Context, connection interface {
 		return SDESyncResult{}, err
 	}
 	return result, tx.Commit(ctx)
-}
-
-func (s *Store) SearchSDE(ctx context.Context, generation, query string, limit int) ([]glossary.Term, error) {
-	if limit <= 0 {
-		return []glossary.Term{}, nil
-	}
-	rows, err := s.pool.Query(ctx, `SELECT e.document FROM sde_dataset_tables d
-		JOIN sde_documents e USING(table_key)
-		WHERE d.generation=$1 AND e.tokens && $2::text[]
-			AND (NOT EXISTS(SELECT 1 FROM unnest($2::text[]) q WHERE char_length(q)>=2)
-				OR EXISTS(SELECT 1 FROM unnest(e.tokens) t WHERE t=ANY($2) AND char_length(t)>=2))
-		ORDER BY (SELECT COALESCE(max(CASE
-			WHEN char_length(n.value)>=2 AND strpos(lower($3::text),lower(n.value))>0 THEN 1000000+char_length(n.value)
-			WHEN strpos(n.value,'级')>2 AND strpos(lower($3::text),lower(left(n.value,strpos(n.value,'级')-1)))>0 THEN strpos(n.value,'级')-1
-			WHEN strpos(n.value,'舰')>2 AND strpos(lower($3::text),lower(left(n.value,strpos(n.value,'舰')-1)))>0 THEN strpos(n.value,'舰')-1
-			ELSE 0 END),0) FROM jsonb_each_text(e.document->'names') n) DESC,
-			cardinality(ARRAY(SELECT token FROM (SELECT unnest(e.tokens) INTERSECT SELECT unnest($2::text[])) matched(token) WHERE char_length(token)>=2)) DESC,
-			char_length((e.document->'names')::text),e.document_key LIMIT $4`,
-		generation, retrieval.Tokens(query), query, min(limit, 128))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []glossary.Term{}
-	for rows.Next() {
-		var data []byte
-		if err := rows.Scan(&data); err != nil {
-			return nil, err
-		}
-		var doc sde.Document
-		if err := json.Unmarshal(data, &doc); err != nil {
-			return nil, err
-		}
-		out = append(out, doc.Candidate())
-	}
-	return out, rows.Err()
-}
-
-func (s *Store) Grounded(ctx context.Context, glossaryGeneration, scope, sdeGeneration, query string, limit int) ([]glossary.Term, error) {
-	custom, err := s.Search(ctx, glossaryGeneration, scope, query, limit, nil)
-	if err != nil {
-		return nil, err
-	}
-	official, err := s.SearchSDE(ctx, sdeGeneration, query, limit)
-	if err != nil {
-		return nil, err
-	}
-	lists := [][]glossary.Term{custom, official}
-	mentions := append(append([]glossary.Term{}, custom...), official...)
-	for _, anchor := range retrieval.AnchorQueries(query, mentions, 3)[1:] {
-		expandedCustom, err := s.Search(ctx, glossaryGeneration, scope, anchor, limit, nil)
-		if err != nil {
-			return nil, err
-		}
-		expandedOfficial, err := s.SearchSDE(ctx, sdeGeneration, anchor, limit)
-		if err != nil {
-			return nil, err
-		}
-		lists = append(lists, expandedCustom, expandedOfficial)
-	}
-	return retrieval.FuseContext(ctx, query, limit, lists...), nil
-}
-
-// Do not merge senses just because a name overlaps: Raven-the-bird and Raven-the-
-// ship need separate contexts. The model chooses the applicable sense and honors
-// applicable user terminology. No canonical game-ID link is required.
-func mergeGrounding(custom, official []glossary.Term, query string, limit int) []glossary.Term {
-	out := []glossary.Term{}
-	for i := 0; i < max(len(custom), len(official)); i++ {
-		if i < len(custom) {
-			out = append(out, custom[i])
-		}
-		if i < len(official) {
-			out = append(out, official[i])
-		}
-	}
-	exact := map[string]bool{}
-	for _, term := range glossary.Search(out, query, len(out)) {
-		exact[term.ID] = true
-	}
-	sort.SliceStable(out, func(i, j int) bool {
-		return exact[out[i].ID] && !exact[out[j].ID]
-	})
-	return out[:min(max(limit, 0), len(out))]
 }

@@ -34,7 +34,7 @@ func TestSDEPublicImport(t *testing.T) {
 		t.Fatalf("incomplete public SDE import: %#v", result)
 	}
 	for _, query := range []string{"Raven", "Jita"} {
-		docs, err := store.SearchSDE(ctx, result.Generation, query, 20)
+		docs, err := store.searchDictionary(ctx, "", "", result.Generation, query, 20)
 		if err != nil {
 			t.Fatal(err)
 		}

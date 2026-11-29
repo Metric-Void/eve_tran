@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"eve-tran/internal/glossary"
+	"eve-tran/internal/termbase"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -19,7 +21,7 @@ func testStore(t *testing.T) *Store {
 	t.Helper()
 	dsn := os.Getenv("EVE_TRAN_TEST_DATABASE_URL")
 	if dsn == "" {
-		t.Skip("run with Docker Compose to exercise PostgreSQL/pgvector")
+		t.Skip("run with Docker Compose to exercise PostgreSQL")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -87,15 +89,15 @@ func TestImportIsolationSlangAndVersions(t *testing.T) {
 	if err := store.pool.QueryRow(ctx, `SELECT count(*) FROM glossary_documents`).Scan(&count); err != nil || count != 7 {
 		t.Fatalf("idempotent materialization: count=%d error=%v", count, err)
 	}
-	docs, err := store.Scoped(snapshot.Revision, "alice").Search(ctx, "Raven", 10)
+	docs, err := store.searchDictionary(ctx, snapshot.Revision, "alice", "", "Raven", 10)
 	if err != nil || len(docs) != 1 || docs[0].Names["zh"] != "乌鸦舰" || docs[0].Slang != "乌鸦" {
 		t.Fatalf("scoped fallback/slang: %#v %v", docs, err)
 	}
-	docs, err = store.Scoped(snapshot.Revision, "alice").Search(ctx, "SecretEngine 开cyno", 10)
+	docs, err = store.searchDictionary(ctx, snapshot.Revision, "alice", "", "SecretEngine 开cyno", 10)
 	if err != nil || len(docs) != 0 {
 		t.Fatalf("tenant isolation: %#v %v", docs, err)
 	}
-	docs, err = store.Scoped(snapshot.Revision, "bob").Search(ctx, "请开cyno", 10)
+	docs, err = store.searchDictionary(ctx, snapshot.Revision, "bob", "", "请开cyno", 10)
 	if err != nil || len(docs) != 1 || docs[0].ID != "private" {
 		t.Fatalf("mixed-language slang retrieval: %#v %v", docs, err)
 	}
@@ -109,62 +111,13 @@ func TestImportIsolationSlangAndVersions(t *testing.T) {
 	if err := store.Import(ctx, next, []string{"alice", "bob"}); err != nil {
 		t.Fatal(err)
 	}
-	current, err := store.Scoped(next.Revision, "shared").Search(ctx, "Raven", 10)
+	current, err := store.searchDictionary(ctx, next.Revision, "shared", "", "Raven", 10)
 	if err != nil || len(current) != 0 {
 		t.Fatal("new generation did not reflect deletion")
 	}
-	old, err := store.Scoped(snapshot.Revision, "shared").Search(ctx, "Raven", 10)
+	old, err := store.searchDictionary(ctx, snapshot.Revision, "shared", "", "Raven", 10)
 	if err != nil || len(old) != 1 {
 		t.Fatal("old in-flight generation was modified")
-	}
-}
-
-func TestPGVectorRankingAndModelDimensionIsolation(t *testing.T) {
-	store := testStore(t)
-	ctx := context.Background()
-	snapshot, _ := fixtures(t)
-	if err := store.Import(ctx, snapshot, []string{"alice", "bob"}); err != nil {
-		t.Fatal(err)
-	}
-	for _, row := range []struct {
-		scope, id, model string
-		vector           []float32
-	}{
-		{"shared", "ship", "test-v1", []float32{1, 0, 0}},
-		{"shared", "jita", "test-v1", []float32{0, 1, 0}},
-		{"bob", "private", "test-v1", []float32{1, 0, 0}},
-		{"shared", "ship", "test-v2", []float32{0, 1, 0, 0}},
-	} {
-		if err := store.PutEmbedding(ctx, snapshot.Revision, row.scope, row.id, row.model, row.vector); err != nil {
-			t.Fatal(err)
-		}
-	}
-	docs, err := store.Search(ctx, snapshot.Revision, "shared", "unrelated", 2,
-		&VectorQuery{Model: "test-v1", Vector: []float32{1, 0, 0}})
-	if err != nil || len(docs) != 2 || docs[0].ID != "ship" {
-		t.Fatalf("actual pgvector cosine ranking: %#v %v", docs, err)
-	}
-	for _, embedding := range []*VectorQuery{
-		{Model: "not-indexed", Vector: []float32{1, 0, 0}},
-		{Model: "test-v1", Vector: []float32{1, 0, 0, 0}},
-	} {
-		docs, err := store.Search(ctx, snapshot.Revision, "shared", "unrelated", 2, embedding)
-		if err != nil || len(docs) != 0 {
-			t.Fatalf("incompatible embedding leaked into results: %#v %v", docs, err)
-		}
-	}
-	docs, err = store.Search(ctx, snapshot.Revision, "alice", "unrelated", 2,
-		&VectorQuery{Model: "test-v1", Vector: []float32{1, 0, 0}})
-	if err != nil || len(docs) != 0 {
-		t.Fatal("dense retrieval crossed scope boundaries")
-	}
-	docs, err = store.Search(ctx, snapshot.Revision, "shared", "Raven", 2,
-		&VectorQuery{Model: "test-v1", Vector: []float32{0, 1, 0}})
-	if err != nil || docs[0].ID != "ship" {
-		t.Fatal("exact candidate boost was lost during rank fusion")
-	}
-	if err := store.PutEmbedding(ctx, snapshot.Revision, "shared", "ship", "zero", []float32{0, 0, 0}); err == nil {
-		t.Fatal("zero cosine vector accepted")
 	}
 }
 
@@ -189,4 +142,46 @@ func TestImportRollsBack(t *testing.T) {
 	if err := store.pool.QueryRow(ctx, `SELECT count(*) FROM glossary_generations`).Scan(&count); err != nil || count != 0 {
 		t.Fatal("failed import left a partial generation")
 	}
+}
+
+// Exercise the production dictionary engine over pinned persisted generations,
+// not the removed SQL token/vector search. Runtime shares built indexes rather
+// than rebuilding on each lookup as this small-fixture test helper does.
+func (s *Store) searchDictionary(ctx context.Context, revision, scope, generation, query string, limit int) ([]glossary.Term, error) {
+	public, err := s.DictionaryEntries(ctx, generation)
+	if err != nil {
+		return nil, err
+	}
+	pub, err := termbase.New(ctx, public)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.pool.Query(ctx, `SELECT document FROM glossary_documents WHERE generation=$1 AND scope=$2 ORDER BY document_id`, revision, scope)
+	if err != nil {
+		return nil, err
+	}
+	private := []termbase.Entry{}
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		var term glossary.Term
+		if err := json.Unmarshal(raw, &term); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		private = append(private, termbase.Entry{Term: term, Table: "glossary"})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	pri, err := termbase.New(ctx, private)
+	if err != nil {
+		return nil, err
+	}
+	engine := termbase.Engine{Public: pub, Glossary: pri, Options: termbase.Defaults()}
+	return engine.Search(ctx, query, limit)
 }

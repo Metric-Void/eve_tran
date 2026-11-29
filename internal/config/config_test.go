@@ -26,14 +26,6 @@ func TestLoadRelativePathsAndDefaults(t *testing.T) {
 func TestRejectInvalidConfiguration(t *testing.T) {
 	for _, content := range []string{
 		"unknown: true\n",
-		"embedding:\n  enabled: true\n",
-		"embedding:\n  dimensions: 0\n",
-		"embedding:\n  dimensions: 16001\n",
-		"embedding:\n  batch_size: 129\n",
-		"embedding:\n  max_batches: 0\n",
-		"embedding:\n  preprocessing: unknown\n",
-		"embedding:\n  endpoint: https://secret@example.com/embeddings\n",
-		"embedding:\n  api_key_env: sk-accidental-key\n",
 		"sde:\n  enabled: true\n",
 		"sde:\n  tables: [npcStations]\n",
 		"sde:\n  tables: [types, types]\n",
@@ -44,7 +36,7 @@ func TestRejectInvalidConfiguration(t *testing.T) {
 		"llm:\n  enabled: true\n",
 		"llm:\n  api_key_env: sk-secret-example\n",
 		"rerank:\n  enabled: true\n",
-		"rerank:\n  candidate_limit: 2\n  top_n: 3\n",
+		"rerank:\n  timeout: 0s\n",
 		"rerank:\n  enabled: true\n  model: test\n  endpoint: https://secret@example.com/rerank\n",
 		"llm:\n  extra_body:\n    tools: []\n",
 		"llm:\n  headers:\n    Authorization: secret\n",

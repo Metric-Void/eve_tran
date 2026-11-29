@@ -52,7 +52,6 @@ func TestMeanScoreCutoffBeforeTopN(t *testing.T) {
 			defer server.Close()
 			cfg := config.Defaults().Rerank
 			cfg.Enabled, cfg.Endpoint, cfg.Model = true, server.URL, "test"
-			cfg.TopN = test.limit
 			client, err := New(cfg)
 			if err != nil {
 				t.Fatal(err)
