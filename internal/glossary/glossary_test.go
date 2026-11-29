@@ -29,7 +29,6 @@ func TestInvalidCSV(t *testing.T) {
 		"id,en,notes\none,a,b\n",
 		"id,en\none,a\none,b\n",
 		"id,en\none,\n",
-		"id,en\n,a\n",
 		"id,en\none,a,extra\n",
 		"id,en,context\none,a,\"line\nbreak\"\n",
 		"id,en,policy\none,a,force\n",
@@ -98,5 +97,41 @@ func TestSlangIsOptionalAndLanguageAgnostic(t *testing.T) {
 	legacy, err := Parse(strings.NewReader("id,en\nship,Raven\n"))
 	if err != nil || legacy[0].Slang != "" {
 		t.Fatal("existing tables without slang must remain valid")
+	}
+}
+
+func TestIDsAreOptionalAndIndependentOfCSVOrdering(t *testing.T) {
+	first, err := Parse(strings.NewReader("en,zh,slang,context\nRaven,乌鸦级,乌鸦,Ship\nInterdictor,轻型拦截舰,轻拦,Fleet role\n"))
+	if err != nil || len(first) != 2 {
+		t.Fatalf("ID-free CSV: %v %v", first, err)
+	}
+	reordered, err := Parse(strings.NewReader("context,slang,zh,en,id\nFleet role,轻拦,轻型拦截舰,Interdictor,\nShip,乌鸦,乌鸦级,Raven,\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first[0].ID == "" || first[0].ID != reordered[1].ID ||
+		first[1].ID == "" || first[1].ID != reordered[0].ID || first[0].ID == first[1].ID {
+		t.Fatal("internal identity depends on row/column order or optional blank ID cells")
+	}
+}
+
+func TestAutomaticIDsPreserveDistinctAliasesAndSenses(t *testing.T) {
+	rows, err := Parse(strings.NewReader("en,slang,context\nRaven,,Ship\nRaven,,Bird\nInterdictor,轻拦,Fleet role\nInterdictor,Dictor,Fleet role\n"))
+	if err != nil || len(rows) != 4 {
+		t.Fatalf("different senses/aliases were collapsed: %v %v", rows, err)
+	}
+	seen := map[string]bool{}
+	for _, row := range rows {
+		if seen[row.ID] {
+			t.Fatal("distinct entries share an automatic identity")
+		}
+		seen[row.ID] = true
+	}
+	if _, err := Parse(strings.NewReader("en,context\nRaven,Ship\nRaven,Ship\n")); err == nil {
+		t.Fatal("identical repeated rows should report a duplicate, not create row-number identities")
+	}
+	legacy, err := Parse(strings.NewReader("id,en\nship,Raven\n"))
+	if err != nil || legacy[0].ID != "ship" {
+		t.Fatal("explicit legacy identity was not preserved")
 	}
 }

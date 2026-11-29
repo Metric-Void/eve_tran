@@ -115,7 +115,7 @@ func TestGlossaryAliasReloadPinsDictionarySnapshots(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("id,en,slang\nregion,Haven,OldNest\n")
+	write("en,slang\nHaven,OldNest\n")
 	if err := os.WriteFile(path, []byte("glossaries:\n  shared: words.csv\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +126,7 @@ func TestGlossaryAliasReloadPinsDictionarySnapshots(t *testing.T) {
 	}
 	t.Cleanup(store.Close)
 	old := store.Current()
-	write("id,en,slang\nregion,Haven,NewNest\n")
+	write("en,slang\nHaven,NewNest\n")
 	if err := store.Reload(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func TestGlossaryAliasReloadPinsDictionarySnapshots(t *testing.T) {
 		}
 	}
 	// Invalid duplicate rows must not replace the last-good dictionary.
-	write("id,en,slang\nregion,Haven,NewNest\nregion,Haven,AnotherNest\n")
+	write("en,slang\nHaven,NewNest\nHaven,NewNest\n")
 	if err := store.Reload(ctx); err == nil || store.Current() != current {
 		t.Fatal("invalid alias import replaced active dictionary")
 	}

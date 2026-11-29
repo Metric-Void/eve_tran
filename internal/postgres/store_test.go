@@ -144,6 +144,38 @@ func TestImportRollsBack(t *testing.T) {
 	}
 }
 
+func TestIDFreeCSVImportsAndProjectsNames(t *testing.T) {
+	store := testStore(t)
+	path := filepath.Join(t.TempDir(), "terms.csv")
+	if err := os.WriteFile(path, []byte("en,zh,slang\nInterdictor,轻型拦截舰,轻拦\nInterdictor,轻型拦截舰,Dictor\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := glossary.Load(map[string]string{"shared": path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := store.Import(ctx, snapshot, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{"轻拦", "Dictor"} {
+		docs, err := store.searchDictionary(ctx, snapshot.Revision, "shared", "", query, 10)
+		if err != nil || len(docs) == 0 || docs[0].Names["en"] != "Interdictor" {
+			t.Fatalf("ID-free alias lookup %s: %v %v", query, docs, err)
+		}
+	}
+	var entries, aliases int
+	if err := store.pool.QueryRow(ctx, `SELECT count(*) FROM glossary_documents WHERE generation=$1`, snapshot.Revision).Scan(&entries); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.pool.QueryRow(ctx, `SELECT count(*) FROM glossary_names WHERE generation=$1 AND kind='slang'`, snapshot.Revision).Scan(&aliases); err != nil {
+		t.Fatal(err)
+	}
+	if entries != 2 || aliases != 2 {
+		t.Fatalf("ID-free records or aliases lost during projection: entries=%d aliases=%d", entries, aliases)
+	}
+}
+
 // Exercise the production dictionary engine over pinned persisted generations,
 // not the removed SQL token/vector search. Runtime shares built indexes rather
 // than rebuilding on each lookup as this small-fixture test helper does.

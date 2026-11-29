@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/csv"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -105,8 +106,8 @@ func Parse(input io.Reader) ([]Term, error) {
 			languages[i] = canonical
 		}
 	}
-	if !seen["id"] || len(languages) == 0 {
-		return nil, fmt.Errorf("record 1: id and at least one language column are required")
+	if len(languages) == 0 {
+		return nil, fmt.Errorf("record 1: at least one language column is required")
 	}
 	var terms []Term
 	ids := map[string]bool{}
@@ -148,19 +149,35 @@ func Parse(input io.Reader) ([]Term, error) {
 				term.Slang = value
 			}
 		}
-		if term.ID == "" || ids[term.ID] {
-			return nil, fmt.Errorf("record %d column id: must be nonempty and unique", record)
-		}
 		if len(term.Names) == 0 {
 			return nil, fmt.Errorf("record %d: at least one translated name is required", record)
 		}
 		if term.Policy != "prefer" && term.Policy != "preserve" {
 			return nil, fmt.Errorf("record %d column policy: expected prefer or preserve", record)
 		}
+		if term.ID == "" {
+			term.ID = automaticID(term)
+			if ids[term.ID] {
+				return nil, fmt.Errorf("record %d: duplicate glossary entry", record)
+			}
+		} else if ids[term.ID] {
+			return nil, fmt.Errorf("record %d column id: must be unique when supplied", record)
+		}
 		ids[term.ID] = true
 		terms = append(terms, term)
 	}
 	return terms, nil
+}
+
+// IDs are storage identities, not user-maintained row numbers. JSON sorts map
+// keys, so language-column order and CSV-row order do not affect the result.
+// Hash the entire parsed entry to keep homonyms with different sense context
+// distinct. Explicit IDs remain available for cross-scope partial overrides.
+func automaticID(term Term) string {
+	term.ID = ""
+	data, _ := json.Marshal(term) // Term contains only strings and string maps.
+	sum := sha256.Sum256(append([]byte("glossary-auto-id-v1\x00"), data...))
+	return "auto-" + hex.EncodeToString(sum[:])
 }
 
 // ForScope returns copies: callers cannot mutate the shared request snapshot.

@@ -19,12 +19,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", default="http://127.0.0.1:8081")
     parser.add_argument("--max-cases", type=int, choices=range(1, 4), default=1)
+    parser.add_argument("--case", help="Run only the named reference case")
     parser.add_argument("--output", default=".cache/dictionary-live.json")
     args = parser.parse_args()
     key = os.environ.get("EVE_TRAN_CLIENT_KEY")
     if not key:
         raise SystemExit("EVE_TRAN_CLIENT_KEY must contain a client key, not a provider key")
     cases = json.loads(pathlib.Path(__file__).with_name("termbase_cases.json").read_text())["reference_cases"]
+    if args.case:
+        cases = [case for case in cases if case["id"] == args.case]
+        if not cases:
+            parser.error("unknown reference case")
     output = []
     for case in cases[:args.max_cases]:
         form = urllib.parse.urlencode({

@@ -1,9 +1,9 @@
-id,en,fr,zh,slang,entity_ref,policy,context
-raven_ship,Raven,Raven,乌鸦级,乌鸦,type:638,prefer,"Caldari battleship, not the bird. Use the shortened Chinese slang only in informal fleet chat."
-jita,Jita,Jita,吉他,,solar_system:30000142,prefer,"Solar system, not a musical instrument"
-cyno,cyno,,诱导,灯,,prefer,Fleet shorthand for a cynosural field or beacon. The mixed-language slang describes activating a cyno; use only in informal activation commands.
-pochven,Pochven,,故土,咕咕的土,,prefer,官称波赫文，但翻译成中文时推荐使用“故土”。
-dictor,Interdictor,,轻型拦截舰,轻拦,,prefer,
-dictor_en_alias,Interdictor,,轻型拦截舰,Dictor,,prefer,
-maulus_navy,Maulus Navy Issue,,毛鲁斯海军型,海毛鲁斯,,prefer,"When translating to Chinese, prefer “海毛鲁斯” over “毛鲁斯海军型”. More concise."
-pochven_gugu,Pochven,,故土,故故,,prefer,
+en,fr,zh,slang,entity_ref,policy,context
+Raven,Raven,乌鸦级,乌鸦,type:638,prefer,"Caldari battleship, not the bird. Use the shortened Chinese slang only in informal fleet chat."
+Jita,Jita,吉他,,solar_system:30000142,prefer,"Solar system, not a musical instrument"
+cyno,,诱导,灯,,prefer,Fleet shorthand for a cynosural field or beacon. The mixed-language slang describes activating a cyno; use only in informal activation commands.
+Pochven,,故土,咕咕的土,,prefer,官称波赫文，但翻译成中文时推荐使用“故土”。
+Interdictor,,轻型拦截舰,轻拦,,prefer,
+Interdictor,,轻型拦截舰,Dictor,,prefer,
+Maulus Navy Issue,,毛鲁斯海军型,海毛鲁斯,,prefer,"When translating to Chinese, prefer “海毛鲁斯” over “毛鲁斯海军型”. More concise."
+Pochven,,故土,故故,,prefer,

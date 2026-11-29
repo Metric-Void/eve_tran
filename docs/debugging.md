@@ -68,8 +68,9 @@ and target language, but never echo the entered key.
 
 Matching is local and makes no embedding calls or background indexing requests.
 See [dictionary retrieval](dictionary-retrieval.md) for matching and budgets.
-Reload CSV or configuration changes with SIGHUP. Each CSV row needs a unique ID;
-separate rows may supply different aliases for the same translated name.
+Reload CSV or configuration changes with SIGHUP. CSVs do not need an `id` column:
+identities are generated internally. Separate rows may supply different aliases
+for the same translated name. See [glossary format](glossaries.md).
 Translation and opt-in per-mention reranking can incur charges when you press
 **Translate & trace**. Page/status loads do not run either.
 

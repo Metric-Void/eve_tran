@@ -207,3 +207,16 @@ Final verification after retirement: the full Compose race-enabled SQL suite,
 A further three real API calls against that cleaned runtime again translated all
 reference cases correctly (one model call each, no query embeddings, no warnings).
 The persistent debug database/Adminer remain running; only `db-test` is stopped.
+
+### ID-free glossary authoring
+
+At the user's request, `id` is now optional in CSV (including blank cells in
+legacy files). Deterministic opaque internal identities hash parsed row content,
+not position, retaining distinct aliases/senses and stable identities on reorder.
+Explicit legacy IDs remain for intentional partial cross-scope overrides.
+Removed the ID column from the actual example glossary without changing its
+names, slang, policies or contexts. Added parser/order/alias/duplicate tests,
+ID-free atomic reload coverage, and real SQL import/name-projection checks.
+The full Compose race suite and `go vet` pass. The rebuilt debug runtime imported
+the ID-free real CSV successfully, and a single further fleet translation
+retained all five intended terms with no warnings or extra commentary.
