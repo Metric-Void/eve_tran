@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"eve-tran/internal/sde"
+	"eve-tran/internal/termbase"
 
 	"gopkg.in/yaml.v3"
 )
@@ -30,6 +31,7 @@ type Config struct {
 	SDE        SDE               `yaml:"sde"`
 	Embedding  Embedding         `yaml:"embedding"`
 	Debug      Debug             `yaml:"debug"`
+	Retrieval  termbase.Options  `yaml:"retrieval"`
 }
 
 type Server struct {
@@ -224,6 +226,7 @@ func Defaults() Config {
 		Database:   Database{URLEnv: "EVE_TRAN_DATABASE_URL", ConnectTimeout: 10 * time.Second},
 		Rerank:     Rerank{Timeout: 5 * time.Second, CandidateLimit: 40, TopN: 20},
 		Debug:      Debug{Address: "127.0.0.1:8081"},
+		Retrieval:  termbase.Defaults(),
 		Embedding: Embedding{
 			Dimensions: 1536, Timeout: 10 * time.Second, BatchSize: 32, MaxInputRunes: 4096,
 			Preprocessing: "translation-v2-compact", IndexTimeout: 15 * time.Minute,
@@ -319,6 +322,12 @@ func Load(path string) (Config, error) {
 }
 
 func (c Config) Validate() error {
+	if err := c.Retrieval.Validate(); err != nil {
+		return err
+	}
+	if c.Retrieval.RerankAmbiguous && (!c.Rerank.Enabled || c.Retrieval.Mode != "dictionary") {
+		return errors.New("retrieval.rerank_ambiguous requires dictionary mode and rerank.enabled")
+	}
 	if _, port, err := net.SplitHostPort(c.Server.Address); err != nil || port == "" {
 		return errors.New("server.address must be host:port")
 	}

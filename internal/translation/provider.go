@@ -12,6 +12,7 @@ import (
 	"eve-tran/internal/debugtrace"
 	"eve-tran/internal/glossary"
 	"eve-tran/internal/retrieval"
+	"eve-tran/internal/termbase"
 
 	"github.com/cloudwego/eino-ext/components/model/claude"
 	"github.com/cloudwego/eino-ext/components/model/openai"
@@ -225,15 +226,31 @@ func (e *Eino) Translate(ctx context.Context, request Request, terms []glossary.
 	if source == nil {
 		source = retrieval.Memory(terms)
 	}
-	candidates, err := source.Search(ctx, request.Text, 20)
+	var candidates []glossary.Term
+	var dictionary *termbase.Result
+	if lookup, ok := source.(interface {
+		Lookup(context.Context, string) (termbase.Result, error)
+	}); ok {
+		result, lookupErr := lookup.Lookup(ctx, request.Text)
+		err = lookupErr
+		dictionary = &result
+		candidates = result.Terms()
+	} else {
+		candidates, err = source.Search(ctx, request.Text, 20)
+	}
 	if err != nil {
 		return Result{}, fmt.Errorf("automatic terminology retrieval failed: %w", err)
 	}
 	search, err := utils.InferTool("search_terms",
 		"Find candidate terminology senses in text from official translation data and the caller's authorized glossary.",
-		func(ctx context.Context, input *searchInput) ([]glossary.Term, error) {
+		func(ctx context.Context, input *searchInput) (any, error) {
 			if input == nil || len(input.Query) > 4096 {
 				return nil, errors.New("query exceeds limit")
+			}
+			if lookup, ok := source.(interface {
+				Lookup(context.Context, string) (termbase.Result, error)
+			}); ok {
+				return lookup.Lookup(ctx, input.Query)
 			}
 			return source.Search(ctx, input.Query, 12)
 		})
@@ -288,11 +305,16 @@ func (e *Eino) Translate(ctx context.Context, request Request, terms []glossary.
 		return Result{}, err
 	}
 	activeTools := tools
+	if dictionary != nil {
+		candidates = nil // Grouped candidates already contain their own payload.
+		prompt += "\nterminology_matches groups candidate senses by matched source span. Offsets refer to normalized source text, not output positions. Use the complete original source_text for translation. A fuzzy name match or equivalent-name expansion is evidence, not a forced entity link."
+	}
 	payload, err := json.Marshal(struct {
-		Text       string          `json:"source_text"`
-		Target     string          `json:"target_language"`
-		Candidates []glossary.Term `json:"glossary_candidates"`
-	}{request.Text, request.TargetLanguage, candidates})
+		Text       string           `json:"source_text"`
+		Target     string           `json:"target_language"`
+		Candidates []glossary.Term  `json:"glossary_candidates,omitempty"`
+		Dictionary *termbase.Result `json:"terminology_matches,omitempty"`
+	}{request.Text, request.TargetLanguage, candidates, dictionary})
 	if err != nil {
 		return Result{}, err
 	}
@@ -386,6 +408,9 @@ func (e *Eino) Translate(ctx context.Context, request Request, terms []glossary.
 			}
 			traceValidation(ctx, result, err)
 			if err == nil {
+				if dictionary != nil {
+					result.RetrievalWarnings = dictionary.Warnings
+				}
 				return result, nil
 			}
 			if !repair(response) {
@@ -414,6 +439,9 @@ func (e *Eino) Translate(ctx context.Context, request Request, terms []glossary.
 			}
 			traceValidation(ctx, result, err)
 			if err == nil {
+				if dictionary != nil {
+					result.RetrievalWarnings = dictionary.Warnings
+				}
 				return result, nil
 			}
 			if !repair(response) {

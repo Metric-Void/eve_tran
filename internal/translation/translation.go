@@ -36,6 +36,7 @@ type Result struct {
 	Text              string   `json:"text"`
 	Action            string   `json:"action"`
 	DetectedLanguages []string `json:"detected_languages"`
+	RetrievalWarnings []string `json:"-"`
 }
 
 type Translator interface {

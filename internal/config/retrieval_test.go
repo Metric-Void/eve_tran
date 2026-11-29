@@ -1,0 +1,24 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestDictionaryDefaultsAndYAMLThresholds(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("retrieval:\n  mode: dictionary\n  min_prefix_ratio: 0.7\n  candidates_per_mention: 5\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil || cfg.Retrieval.MinPrefixRatio != 0.7 || cfg.Retrieval.CandidatesPerMention != 5 || cfg.Retrieval.MaxCandidates != 256 {
+		t.Fatalf("dictionary config/defaults: %+v %v", cfg.Retrieval, err)
+	}
+	if err := os.WriteFile(path, []byte("retrieval:\n  max_fuzzy_comparisons: -1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil {
+		t.Fatal("negative dictionary work budget accepted")
+	}
+}

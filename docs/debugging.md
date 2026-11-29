@@ -68,8 +68,11 @@ and target language, but never echo the entered key.
 
 Debug mode follows `embedding.enabled` in `config.yaml`, just like the normal
 service. There is no separate approval switch or debug-only override.
-Set it to `true` to enable embedding bootstrap and semantic retrieval, or `false`
-for lexical retrieval. Reload configuration with SIGHUP after editing it.
+Set it to `true` to enable embedding bootstrap. Dictionary-first retrieval is
+the default and does not make query-embedding calls or wait for that bootstrap.
+Use `retrieval.mode: hybrid` for the experimental semantic pipeline.
+See [dictionary retrieval](dictionary-retrieval.md) for matching and budgets.
+Reload configuration with SIGHUP after editing it.
 
 Enabling embeddings can index the entire selected SDE corpus and all configured merged glossary
 scopes. It is not limited to the text entered in the workbench, and can continue
@@ -111,7 +114,8 @@ budgets, and error handling. It is not a separate mock translation implementatio
 The result shows the real API status/body, then an expandable timeline:
 
 * Pinned glossary/SDE/index generations and retrieval mode.
-* Original/dictionary-derived query anchors, surface/family matches, and relaxed-family drops.
+* Dictionary source spans, source-table provenance, matched names and fuzzy evidence.
+* Visible mention/payload/work truncation, and experimental hybrid query anchors.
 * Authorized retrieved entries, lexical/fusion ranks, semantic cosine similarity,
   and optional reranking scores where available.
 * Query-embedding inputs, dimensions, timing and reported numeric usage.
@@ -126,7 +130,10 @@ scores are retrieval signals, not translation-confidence scores. Costs appear
 only when the provider reports them; missing cost is not a claim of zero cost.
 Choose **Redacted JSON trace** for a JSON response instead of the HTML workbench.
 
-When reranking is enabled, all supplied candidates are scored before the output
+Dictionary mode invokes reranking only when `retrieval.rerank_ambiguous` is
+enabled, and only within bounded ambiguous mention groups. It never computes
+a global mean across unrelated source mentions. In hybrid mode, when reranking
+is enabled, all supplied candidates are scored before the output
 limit is applied. Entries scoring below their arithmetic mean are discarded;
 entries equal to the mean remain eligible, in descending score order, up to
 `top_n`. The trace reports `mean_score` and `dropped_below_mean`. Providers must

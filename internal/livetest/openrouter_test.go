@@ -185,7 +185,8 @@ func TestConfiguredOpenRouter(t *testing.T) {
 	cfg.LLM.MaxOutputTokens = min(cfg.LLM.MaxOutputTokens, 512)
 	cfg.LLM.MaxToolRounds, cfg.LLM.MaxToolCalls = 0, 0
 	cfg.LLM.OutputRepairAttempts = 0
-	cfg.Rerank.Enabled = false    // Never spend on a second provider during chat smoke.
+	cfg.Rerank.Enabled = false // Never spend on a second provider during chat smoke.
+	cfg.Retrieval.RerankAmbiguous = false
 	cfg.Embedding.Enabled = false // Never start corpus indexing from a chat smoke.
 	cfg.SDE.Enabled = false
 	t.Setenv("EVE_TRAN_DATABASE_URL", "") // Prevent a host URL overriding the isolated test URL.

@@ -91,7 +91,33 @@ embedding:
   poll_interval: 1m
   max_batches: 100
 
+# Dictionary-first terminology matching (the default). Descriptions are payload,
+# never name keys. Use mode: hybrid only for the legacy vector/RRF experiment.
+retrieval:
+  mode: dictionary
+  fuzzy: true
+  min_runes: 2
+  max_span_runes: 48
+  min_prefix_ratio: 0.5
+  min_edit_similarity: 0.8
+  min_edit_runes: 4
+  max_edits: 2
+  min_subsequence_ratio: 0.65
+  min_subsequence_runes: 3
+  candidates_per_mention: 3
+  max_mentions: 256
+  max_candidates: 256
+  max_context_runes: 240
+  max_payload_runes: 48000
+  max_fuzzy_candidates: 128
+  max_fuzzy_comparisons: 100000
+  expand_glossary: true
+  # Optional per-mention reranking, not a global mean across unrelated terms.
+  rerank_ambiguous: false
+  max_rerank_groups: 4
+
 # Independent Cohere-compatible POST endpoint; no calls when disabled.
+# In dictionary mode, also set retrieval.rerank_ambiguous to invoke this provider.
 rerank:
   enabled: false
   endpoint: ""

@@ -24,7 +24,7 @@ type Mention struct {
 	Candidates []Candidate `json:"candidates"`
 }
 type Result struct {
-	MatchingText string `json:"matching_text"`
+	MatchingText      string    `json:"matching_text"`
 	Mentions          []Mention `json:"mentions"`
 	Truncated         bool      `json:"truncated"`
 	OmittedMentions   int       `json:"omitted_mentions"`
@@ -116,7 +116,7 @@ func (e Engine) Lookup(ctx context.Context, query string) (Result, error) {
 	// Matching is performed on a normalized view. Output offsets refer to this
 	// view, which is supplied explicitly in diagnostics; original text is intact.
 	text := []rune(Normalize(query))
-	result := Result{Mentions: []Mention{},MatchingText:string(text)}
+	result := Result{Mentions: []Mention{}, MatchingText: string(text)}
 	if len(text) == 0 {
 		return result, nil
 	}
@@ -190,8 +190,16 @@ func (e Engine) Lookup(ctx context.Context, query string) (Result, error) {
 				if entry.Term.Source == "sde" {
 					continue
 				}
-				for _, id := range e.Public.english[Normalize(entry.Term.Names["en"])] {
-					candidates = append(candidates, evidence{e.Public, id, c.score, entry.Term.Names["en"], "glossary_equivalent_name"})
+				languages := make([]string, 0, len(entry.Term.Names))
+				for lang := range entry.Term.Names {
+					languages = append(languages, lang)
+				}
+				sort.Strings(languages)
+				for _, lang := range languages {
+					name := entry.Term.Names[lang]
+					for _, id := range e.Public.equivalents[lang+"\x00"+Normalize(strings.TrimSpace(name))] {
+						candidates = append(candidates, evidence{e.Public, id, c.score, name, "glossary_equivalent_name"})
+					}
 				}
 			}
 		}
@@ -308,6 +316,19 @@ func (i *Index) fuzzy(span []rune, o Options, result *Result) []evidence {
 		if strings.HasPrefix(s.text, string(span)) {
 			score = 0.8 + 0.1*float64(len(span))/float64(len(s.runes))
 		}
+		ratio := float64(len(span)) / float64(len(s.runes))
+		if len(span) >= o.MinSubsequenceRunes && ratio >= o.MinSubsequenceRatio && ratio <= 1 {
+			at := 0
+			for _, r := range s.runes {
+				if at < len(span) && span[at] == r {
+					at++
+				}
+			}
+			if at == len(span) && 0.7+0.05*ratio > score {
+				score = 0.7 + 0.05*ratio
+				method = "subsequence"
+			}
+		}
 		if len(span) >= o.MinEditRunes {
 			distance := editDistance(span, s.runes, o.MaxEdits)
 			similarity := 1 - float64(distance)/float64(max(len(span), len(s.runes)))
@@ -326,7 +347,7 @@ func (i *Index) fuzzy(span []rune, o Options, result *Result) []evidence {
 }
 
 func (e Engine) budget(r Result) Result {
-	mentionLimit:=min(e.Options.MaxMentions,e.Options.MaxCandidates)
+	mentionLimit := min(e.Options.MaxMentions, e.Options.MaxCandidates)
 	if len(r.Mentions) > mentionLimit {
 		r.Truncated = true
 		r.OmittedMentions = len(r.Mentions) - mentionLimit

@@ -123,6 +123,29 @@ func TestContextIsNotAKeyAndResultCannotMutateIndex(t *testing.T) {
 		t.Fatal("request mutated shared dictionary")
 	}
 }
+
+func TestEquivalentNamesCanBridgeAnySharedLanguage(t *testing.T) {
+	public := Entry{Term: glossary.Term{ID: "official", Source: "sde", Names: map[string]string{"fr": "Nom officiel", "zh": "官方名称"}}, Table: "types"}
+	private := Entry{Term: glossary.Term{ID: "alias", Names: map[string]string{"fr": "Nom officiel", "zh": "玩家别名"}}, Table: "glossary"}
+	e := engine(t, []Entry{public}, []Entry{private})
+	r, err := e.Lookup(context.Background(), "玩家别名")
+	if err != nil || len(r.Terms()) != 2 {
+		t.Fatalf("non-English name bridge failed: %+v %v", r, err)
+	}
+}
+
+func TestSubsequenceCompletionAndVisibleFuzzyBudget(t *testing.T) {
+	e := engine(t, []Entry{entry("navy", "Maulus Navy Issue", "毛鲁斯级海军型", "types")}, nil)
+	r, err := e.Lookup(context.Background(), "毛鲁斯海军")
+	if err != nil || len(r.Mentions) == 0 || r.Mentions[0].Candidates[0].Method != "subsequence" {
+		t.Fatalf("subsequence name lookup: %+v %v", r, err)
+	}
+	e.Options.MaxFuzzyComparisons = 1
+	r, err = e.Lookup(context.Background(), "这是一个需要查询的长输入毛鲁斯海军")
+	if err != nil || !r.Truncated {
+		t.Fatal("fuzzy work budget exhaustion was hidden")
+	}
+}
 func TestValidationAndCancellation(t *testing.T) {
 	o := Defaults()
 	o.MinPrefixRatio = 0

@@ -23,10 +23,10 @@ explicitly for an experiment. No EVE-specific suffix or ship-name rules.
 - [x] P2: introduce structured name/alias rows and a reusable, immutable
   dictionary index. Preserve language, scope, source table and entry identity.
   Backfill existing generations without re-downloading SDE or re-embedding.
-- [ ] P3: implement exact whole-input scanning, bounded fuzzy span search,
+- [x] P3: implement exact whole-input scanning, bounded fuzzy span search,
   per-mention candidate groups, and coverage-first context budgets. Put
   thresholds/work limits in YAML. Record match evidence and truncation.
-- [ ] P4: integrate dictionary retrieval into the actual translator and lookup
+- [x] P4: integrate dictionary retrieval into the actual translator and lookup
   tools. Make embeddings optional rather than a prerequisite for dictionary
   readiness. Avoid global rerank means across unrelated mentions; optional
   reranking applies to ambiguous mention groups only.
@@ -108,3 +108,25 @@ are kept separate. Added an immutable Go Aho–Corasick name index and generic
 prefix/edit matching with explicit budgets. Unit/race tests and Compose SQL
 projection/generation tests pass. Runtime integration is in progress; legacy
 readiness tests still need explicit hybrid-mode setup.
+
+### P3–P4
+
+Dictionary mode is the default with configurable prefix, ordered-subsequence
+and Unicode edit thresholds. All source positions are exact-scanned first.
+Results preserve spans, candidate scores/methods, normalized matching text,
+source tables and alternative senses. Candidate/context budgets are applied
+across mentions before adding extra senses; work/payload exhaustion is visible.
+Equivalent-name expansion works through any shared language, not just English.
+
+The translator and lookup tool now accept the grouped dictionary payload, and
+the actual first-model-call test verifies 72 mentions rather than a global 20.
+Truncation warnings propagate to the API. Reranking is opt-in within ambiguous
+groups; the global cross-mention cutoff is bypassed. Dictionary readiness does
+not depend on embedding bootstrap; the legacy hybrid test path remains explicit.
+
+The full Compose race suite and `go vet` passed during integration. A real-corpus
+Go check retained 3/3, 5/5 and 2/5 unaugmented example coverage at approximately
+1/4/32 ms. Compact frozen trie transitions reduced the measured post-GC test
+heap from roughly 670 MiB to 293 MiB (52,064 entries, all localized names);
+index build takes around two seconds locally. This is not a production load test.
+The schema backfill, live debug startup and bounded end-to-end checks remain P5.

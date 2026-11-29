@@ -10,11 +10,15 @@ Gin/OpenAPI API, reloadable configuration, scoped CSV glossaries (including
 language-agnostic slang), and Eino translation with bounded terminology tools.
 Output strategy is automatic; tool-less models can still use upfront retrieval.
 PostgreSQL/pgvector stores versioned glossaries and optional flat SDE translation
-documents (localized names and context, not an EVE entity graph);
-an optional independent reranker can reorder retrieved candidates.
+documents (localized names and context, not an EVE entity graph).
+**Dictionary-first retrieval is now the default:** separate multilingual name
+indexes, exact/fuzzy source mentions and coverage-first candidate groups;
+descriptions are disambiguation payload, not name-search keys.
+See [dictionary retrieval](docs/dictionary-retrieval.md).
 SDE synchronization is opt-in and makes no model calls; a full public import is
 verified. Independently configured embeddings support resumable indexing and
-hybrid lexical/vector retrieval. Embeddings are disabled by default and can incur
+experimental hybrid lexical/vector retrieval. Embeddings are not required for
+dictionary lookup, are disabled by default, and can incur
 costs when enabled. **Live translation-quality evaluation remains pending.**
 Responses warn when SDE grounding is unavailable. Not production-ready.
 

@@ -42,6 +42,7 @@ func TestEmbeddingRuntimeAtomicActivationLastGoodAndReload(t *testing.T) {
 	arrived, release := f.Block()
 	t.Cleanup(release)
 	cfg := config.Defaults()
+	cfg.Retrieval.Mode = "hybrid" // Explicitly exercise the optional vector path.
 	cfg.SDE.Enabled, cfg.SDE.ManifestURL, cfg.SDE.Tables = true, sdef.URL(), []string{"types"}
 	cfg.Embedding = f.Config()
 	path := filepath.Join(t.TempDir(), "config.yaml")

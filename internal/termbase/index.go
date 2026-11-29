@@ -22,26 +22,35 @@ type surface struct {
 }
 
 type node struct {
-	next  map[rune]int
-	fail  int
-	out   []int
-	depth int
+	first, count, fail uint32
+	out                []int
+}
+type edge struct {
+	character rune
+	target    uint32
+}
+type buildNode struct {
+	next map[rune]int
+	fail int
+	out  []int
 }
 
 // Index is immutable after construction and safe to share between requests.
 // A public SDE index is shared, while each scope gets its own glossary index.
 type Index struct {
-	entries    []Entry
-	surfaces   []surface
-	nodes      []node
-	characters map[rune][]int
-	english    map[string][]int
+	entries     []Entry
+	surfaces    []surface
+	nodes       []node
+	edges       []edge
+	characters  map[rune][]int
+	equivalents map[string][]int
 }
 
 func Normalize(s string) string { return strings.ToLower(norm.NFKC.String(s)) }
 
 func New(ctx context.Context, entries []Entry) (*Index, error) {
-	index := &Index{nodes: []node{{next: map[rune]int{}}}, characters: map[rune][]int{}, english: map[string][]int{}}
+	index := &Index{characters: map[rune][]int{}, equivalents: map[string][]int{}}
+	builder := []buildNode{{next: map[rune]int{}}}
 	aliases := map[string][]int{}
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
@@ -63,8 +72,11 @@ func New(ctx context.Context, entries []Entry) (*Index, error) {
 				seen[value] = true
 			}
 		}
-		if en := Normalize(strings.TrimSpace(entry.Term.Names["en"])); en != "" {
-			index.english[en] = append(index.english[en], id)
+		for lang, name := range entry.Term.Names {
+			if normalized := Normalize(strings.TrimSpace(name)); normalized != "" {
+				key := lang + "\x00" + normalized
+				index.equivalents[key] = append(index.equivalents[key], id)
+			}
 		}
 	}
 	keys := make([]string, 0, len(aliases))
@@ -72,7 +84,12 @@ func New(ctx context.Context, entries []Entry) (*Index, error) {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
-	for _, text := range keys {
+	for position, text := range keys {
+		if position%1024 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
 		id := len(index.surfaces)
 		runes := []rune(text)
 		index.surfaces = append(index.surfaces, surface{text, runes, aliases[text]})
@@ -83,36 +100,71 @@ func New(ctx context.Context, entries []Entry) (*Index, error) {
 				index.characters[r] = append(index.characters[r], id)
 				seen[r] = true
 			}
-			next, ok := index.nodes[current].next[r]
+			next, ok := builder[current].next[r]
 			if !ok {
-				next = len(index.nodes)
-				index.nodes = append(index.nodes, node{next: map[rune]int{}, depth: index.nodes[current].depth + 1})
-				index.nodes[current].next[r] = next
+				next = len(builder)
+				builder = append(builder, buildNode{next: map[rune]int{}})
+				builder[current].next[r] = next
 			}
 			current = next
 		}
-		index.nodes[current].out = append(index.nodes[current].out, id)
+		builder[current].out = append(builder[current].out, id)
 	}
 	// Aho–Corasick failure links: scan every mention regardless of input length.
 	queue := []int{}
-	for _, child := range index.nodes[0].next {
+	for _, child := range builder[0].next {
 		queue = append(queue, child)
 	}
 	for head := 0; head < len(queue); head++ {
+		if head%1024 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
 		parent := queue[head]
-		for r, child := range index.nodes[parent].next {
-			failure := index.nodes[parent].fail
-			for failure != 0 && index.nodes[failure].next[r] == 0 {
-				failure = index.nodes[failure].fail
+		for r, child := range builder[parent].next {
+			failure := builder[parent].fail
+			for failure != 0 && builder[failure].next[r] == 0 {
+				failure = builder[failure].fail
 			}
-			if next := index.nodes[failure].next[r]; next != child {
-				index.nodes[child].fail = next
+			if next := builder[failure].next[r]; next != child {
+				builder[child].fail = next
 			}
-			index.nodes[child].out = append(index.nodes[child].out, index.nodes[index.nodes[child].fail].out...)
+			builder[child].out = append(builder[child].out, builder[builder[child].fail].out...)
 			queue = append(queue, child)
 		}
 	}
+	// Freeze sparse transitions into compact sorted arrays. Millions of tiny
+	// maps are useful while building but waste substantial memory after startup.
+	index.nodes = make([]node, len(builder))
+	index.edges = make([]edge, 0, len(builder)-1)
+	for id, b := range builder {
+		if id%1024 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+		index.nodes[id] = node{first: uint32(len(index.edges)), count: uint32(len(b.next)), fail: uint32(b.fail), out: b.out}
+		chars := make([]rune, 0, len(b.next))
+		for r := range b.next {
+			chars = append(chars, r)
+		}
+		sort.Slice(chars, func(a, b int) bool { return chars[a] < chars[b] })
+		for _, r := range chars {
+			index.edges = append(index.edges, edge{r, uint32(b.next[r])})
+		}
+	}
 	return index, nil
+}
+
+func (i *Index) transition(state int, r rune) int {
+	n := i.nodes[state]
+	edges := i.edges[n.first : n.first+n.count]
+	at := sort.Search(len(edges), func(at int) bool { return edges[at].character >= r })
+	if at < len(edges) && edges[at].character == r {
+		return int(edges[at].target)
+	}
+	return 0
 }
 
 func values(names map[string]string) []string {
@@ -162,10 +214,10 @@ func (i *Index) exact(ctx context.Context, text []rune, o Options) ([]hit, error
 				return nil, err
 			}
 		}
-		for state != 0 && i.nodes[state].next[r] == 0 {
-			state = i.nodes[state].fail
+		for state != 0 && i.transition(state, r) == 0 {
+			state = int(i.nodes[state].fail)
 		}
-		state = i.nodes[state].next[r]
+		state = i.transition(state, r)
 		for _, sid := range i.nodes[state].out {
 			s := i.surfaces[sid]
 			start := end + 1 - len(s.runes)

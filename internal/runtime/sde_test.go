@@ -68,7 +68,7 @@ func TestSDERuntimeBootstrapReloadAndGenerationPinning(t *testing.T) {
 		}
 	}
 	first := store.Current()
-	if first.GroundingMode() != "sde_database" || bootstrap.HasSDE() {
+	if first.GroundingMode() != "dictionary_sde" || bootstrap.HasSDE() {
 		t.Fatal("bootstrap snapshot was mutated")
 	}
 	// Stop the periodic worker so subsequent refreshes are deterministic.
@@ -104,7 +104,7 @@ func TestSDERuntimeBootstrapReloadAndGenerationPinning(t *testing.T) {
 		t.Fatal(err)
 	}
 	if store.Current().HasSDE() || store.Current().AwaitingSDE() ||
-		!strings.HasPrefix(store.Current().GroundingMode(), "glossary") {
+		!strings.HasSuffix(store.Current().GroundingMode(), "glossary") {
 		t.Fatal("disabling SDE did not restore glossary-only mode")
 	}
 	// A stale worker cannot publish over a newer configuration.

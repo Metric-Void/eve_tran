@@ -117,7 +117,7 @@ func TestSDEBootstrapReadinessAndWarnings(t *testing.T) {
 		}
 	}
 	after := send(handler, "GET", "/readyz", "", "", "")
-	if after.Code != 200 || !strings.Contains(after.Body.String(), "sde_database") {
+	if after.Code != 200 || !strings.Contains(after.Body.String(), "dictionary_sde") {
 		t.Fatalf("readiness after bootstrap: %d %s", after.Code, after.Body)
 	}
 	after = send(handler, "POST", "/v1/translate", body, token, "application/json")
@@ -147,7 +147,10 @@ func TestEmbeddingBootstrapAndFailureAreExplicit(t *testing.T) {
 		}
 		return translation.Result{Text: "乌鸦级", Action: translation.Translated, DetectedLanguages: []string{"en"}}, nil
 	})
-	handler, logs, store := setupConfigured(t, provider, func(cfg *config.Config) { cfg.Embedding = f.Config() })
+	handler, logs, store := setupConfigured(t, provider, func(cfg *config.Config) {
+		cfg.Embedding = f.Config()
+		cfg.Retrieval.Mode = "hybrid" // This test deliberately requires embeddings.
+	})
 	result := send(handler, "GET", "/readyz", "", "", "")
 	if result.Code != 503 || !strings.Contains(result.Body.String(), "embedding_unavailable") {
 		t.Fatal("embedding bootstrap advertised ready")
@@ -186,6 +189,43 @@ func TestEmbeddingBootstrapAndFailureAreExplicit(t *testing.T) {
 	if result.Code != 502 || strings.Contains(result.Body.String()+logs.String(), "private fixture data") {
 		t.Fatal("embedding failure was ignored or leaked provider content")
 	}
+}
+
+func TestDictionaryDoesNotWaitForEmbeddingBootstrap(t *testing.T) {
+	t.Setenv("EVE_TRAN_DATABASE_URL", sdetest.DatabaseURL(t))
+	f := embeddingtest.New()
+	t.Cleanup(f.Close)
+	arrived, release := f.Block()
+	t.Cleanup(release)
+	provider := translatorFunc(func(ctx context.Context, request translation.Request, _ []glossary.Term) (translation.Result, error) {
+		docs, err := request.Retriever.Search(ctx, "Raven", 10)
+		if err != nil {
+			return translation.Result{}, err
+		}
+		if len(docs) != 1 {
+			t.Error("dictionary candidates unavailable while vector index is pending")
+		}
+		return translation.Result{Text: "乌鸦级", Action: translation.Translated, DetectedLanguages: []string{"en"}}, nil
+	})
+	handler, _, store := setupConfigured(t, provider, func(cfg *config.Config) { cfg.Embedding = f.Config() })
+	select {
+	case <-arrived:
+	case <-time.After(5 * time.Second):
+		t.Fatal("indexer did not start")
+	}
+	if store.Current().AwaitingEmbeddings() {
+		t.Fatal("dictionary readiness incorrectly depends on embeddings")
+	}
+	result := send(handler, "GET", "/readyz", "", "", "")
+	if result.Code != 200 {
+		t.Fatalf("dictionary not ready: %d %s", result.Code, result.Body)
+	}
+	calls := f.Calls.Load()
+	result = send(handler, "POST", "/v1/translate", `{"text":"Raven","target_language":"zh"}`, token, "application/json")
+	if result.Code != 200 || f.Calls.Load() != calls {
+		t.Fatalf("dictionary translation attempted query embedding: %d %s", result.Code, result.Body)
+	}
+	release()
 }
 
 func send(handler http.Handler, method, path, body, credential, contentType string) *httptest.ResponseRecorder {

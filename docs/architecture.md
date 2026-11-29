@@ -104,7 +104,14 @@ invent station names from metadata. `stationOperations` can optionally supply
 localized operation names, not complete station names. Repetitive moon/planet
 names need not all have embeddings. Use language-aware segmentation for CJK retrieval.
 
-The Eino translation loop uses a domain-specific PostgreSQL search service, with
+The default pipeline is now [dictionary-first retrieval](dictionary-retrieval.md):
+language-tagged reverse-name rows, immutable exact/fuzzy mention indexes,
+coverage-first prompt groups and optional per-mention reranking. It does not
+require query embeddings or an external reranker. Description tokens are not
+lookup keys. The remainder of this section describes the retained experimental
+`retrieval.mode: hybrid` implementation, not the default dictionary matcher.
+
+The experimental Eino translation loop uses a domain-specific PostgreSQL search service, with
 a bounded Eino `Embedder` for independent OpenAI-compatible embedding endpoints.
 Candidate generation combines multi-character lexical overlap, exact surface
 matches, and semantic vectors. CJK class names support relaxed player shorthand:

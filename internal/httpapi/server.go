@@ -254,7 +254,7 @@ func (handlers) Translate(ctx context.Context, input api.TranslateRequestObject)
 		}
 		return nil, &httpError{502, "translation_failed", "Translation or terminology retrieval failed"}
 	}
-	warnings := []string{}
+	warnings := append([]string{}, result.RetrievalWarnings...)
 	if !state.snapshot.HasSDE() {
 		warnings = append(warnings, translation.SDEUnavailable)
 	}

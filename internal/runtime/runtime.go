@@ -22,6 +22,7 @@ import (
 	"eve-tran/internal/rerank"
 	"eve-tran/internal/retrieval"
 	"eve-tran/internal/sde"
+	"eve-tran/internal/termbase"
 	"eve-tran/internal/translation"
 )
 
@@ -33,23 +34,34 @@ type credential struct {
 }
 
 type Snapshot struct {
-	Server            config.Server
-	Debug             config.Debug
-	Glossary          *glossary.Snapshot
-	Translator        translation.Translator
-	keys              []credential
-	database          *postgres.Store
-	ranker            retrieval.Reranker
-	rerank            config.Rerank
-	sdeClient         *sde.Client
-	sdeState          postgres.SDEState
-	sdeTarget         postgres.SDEState
-	embedder          *embedding.Client
-	embeddingSettings config.Embedding
-	index             postgres.EmbeddingState
+	Server               config.Server
+	Debug                config.Debug
+	Glossary             *glossary.Snapshot
+	Translator           translation.Translator
+	keys                 []credential
+	database             *postgres.Store
+	ranker               retrieval.Reranker
+	rerank               config.Rerank
+	sdeClient            *sde.Client
+	sdeState             postgres.SDEState
+	sdeTarget            postgres.SDEState
+	embedder             *embedding.Client
+	embeddingSettings    config.Embedding
+	index                postgres.EmbeddingState
+	retrievalSettings    termbase.Options
+	publicDictionary     *termbase.Index
+	glossaryDictionaries map[string]*termbase.Index
 }
 
 func (s *Snapshot) Searcher(scope string) retrieval.Searcher {
+	if s.retrievalSettings.Mode == "dictionary" {
+		private := s.glossaryDictionaries[scope]
+		if private == nil {
+			private = s.glossaryDictionaries["shared"]
+		}
+		return termbase.Engine{Public: s.publicDictionary, Glossary: private,
+			Options: s.retrievalSettings, Reranker: s.ranker}
+	}
 	var base retrieval.Searcher
 	if s.embedder != nil {
 		base = retrieval.SearchFunc(func(ctx context.Context, query string, limit int) ([]glossary.Term, error) {
@@ -93,6 +105,12 @@ func (s *Snapshot) CheckDatabase(ctx context.Context) error {
 }
 
 func (s *Snapshot) GroundingMode() string {
+	if s.retrievalSettings.Mode == "dictionary" {
+		if s.HasSDE() {
+			return "dictionary_sde"
+		}
+		return "dictionary_glossary"
+	}
 	if s.HasEmbeddings() {
 		if s.HasSDE() {
 			return "hybrid_sde_database"
@@ -116,7 +134,9 @@ func (s *Snapshot) AwaitingSDE() bool {
 
 func (s *Snapshot) HasEmbeddings() bool { return s.embedder != nil && s.index.Complete }
 
-func (s *Snapshot) AwaitingEmbeddings() bool { return s.embedder != nil && !s.index.Complete }
+func (s *Snapshot) AwaitingEmbeddings() bool {
+	return s.retrievalSettings.Mode != "dictionary" && s.embedder != nil && !s.index.Complete
+}
 
 func (s *Snapshot) TraceSecrets(ctx context.Context) {
 	if source, ok := s.Translator.(interface{ TraceSecrets(context.Context) }); ok {
@@ -146,6 +166,8 @@ func (s *Snapshot) DebugStatus(ctx context.Context, scope string) map[string]any
 		"awaiting_sde": s.AwaitingSDE(), "awaiting_embeddings": s.AwaitingEmbeddings(),
 		"provider_enabled": s.Translator != nil}
 	status["embedding"] = map[string]any{"model": s.embeddingSettings.Model, "dimensions": s.embeddingSettings.Dimensions, "enabled": s.embedder != nil}
+	status["retrieval"] = s.retrievalSettings
+	status["dictionary_public_entries"] = s.publicDictionary.Len()
 	if s.database != nil {
 		status["database_ready"] = s.database.Ping(ctx) == nil
 	} else {
@@ -311,13 +333,14 @@ func (s *Store) Reload(ctx context.Context) error {
 		}
 	}
 	next := &Snapshot{Server: cfg.Server, Debug: cfg.Debug, Glossary: terms, Translator: provider}
+	next.retrievalSettings = cfg.Retrieval
 	next.database, next.rerank = s.database, cfg.Rerank
 	next.sdeClient, next.sdeState = client, sdeState
 	next.sdeTarget, next.embedder, next.index = sdeState, embedder, index
 	next.embeddingSettings = cfg.Embedding
 	// A compatible previous complete pair can serve while a newer SDE generation
 	// is being indexed. Never mix new documents with an old vector manifest.
-	if old := s.Current(); old != nil && embedder != nil && !index.Complete &&
+	if old := s.Current(); old != nil && cfg.Retrieval.Mode != "dictionary" && embedder != nil && !index.Complete &&
 		old.HasEmbeddings() && old.embedder.Profile().ID == embedder.Profile().ID &&
 		old.Glossary.Revision == terms.Revision &&
 		((client == nil && old.sdeClient == nil) ||
@@ -331,6 +354,9 @@ func (s *Store) Reload(ctx context.Context) error {
 	for _, key := range cfg.APIKeys {
 		digest, _ := hex.DecodeString(key.SHA256) // Already validated by config.Load.
 		next.keys = append(next.keys, credential{digest: digest, scope: key.Scope})
+	}
+	if err := next.prepareDictionaries(ctx, s.Current()); err != nil {
+		return err
 	}
 	s.current.Store(next)
 	s.databaseConfig, s.databaseHash = cfg.Database, databaseHash
@@ -418,8 +444,12 @@ func (s *Store) refreshSDE(ctx context.Context, client *sde.Client, timeout time
 	}
 	next := *current
 	next.sdeTarget = state
-	if next.embedder == nil {
+	if next.embedder == nil || next.retrievalSettings.Mode == "dictionary" {
 		next.sdeState = state
+	}
+	if err := next.prepareDictionaries(probe, current); err != nil {
+		slog.Warn("dictionary build failed; retaining last-good search snapshot")
+		return false
 	}
 	s.current.Store(&next)
 	select {
@@ -462,7 +492,10 @@ func (s *Store) refreshEmbeddings(ctx context.Context, client *embedding.Client,
 		return false
 	}
 	next := *current
-	next.index, next.sdeState = state, target
+	next.index = state
+	if next.retrievalSettings.Mode != "dictionary" {
+		next.sdeState = target
+	}
 	s.current.Store(&next)
 	if current.index.ID != state.ID || !current.index.Complete {
 		slog.Info("complete embedding index activated", "index_id", state.ID)

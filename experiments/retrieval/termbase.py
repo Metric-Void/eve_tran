@@ -360,9 +360,19 @@ def main():
     parser.add_argument("--dense", action="store_true")
     parser.add_argument("--config", default=str(ROOT/"config.yaml"))
     parser.add_argument("--output", default=".cache/termbase.json")
+    parser.add_argument("--export-corpus", default="")
     args = parser.parse_args()
     fixture = json.loads((pathlib.Path(__file__).with_name("termbase_cases.json")).read_text())
     entries, index = load_corpus(args.scope, args.preprocessing)
+    if args.export_corpus:
+        path = pathlib.Path(args.export_corpus)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps([
+            {"term": {"id": e.key if e.table == "glossary" else "sde:"+e.key,
+                      "names": e.names, "context": e.context, "slang": e.slang,
+                      "source": "" if e.table == "glossary" else "sde"},
+             "source_table": e.table} for e in entries
+        ], ensure_ascii=False))
     started = time.perf_counter()
     aliases = fixture["alias_ablation_only"] if args.alias_ablation else []
     dictionary = Dictionary(entries, set(args.languages.split(",")), aliases)
