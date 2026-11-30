@@ -248,6 +248,7 @@ func TestTerminalToolDoesNotRequireNativeResponseFormat(t *testing.T) {
 	defer server.Close()
 	cfg := config.Defaults().LLM
 	cfg.Enabled, cfg.Driver, cfg.Model, cfg.APIKeyEnv = true, "openrouter", "test", "EVE_TRAN_TEST_KEY"
+	cfg.SystemPrompt = "Translate using the supplied terminology."
 	cfg.BaseURL, cfg.OutputStrategy, cfg.MaxToolRounds = server.URL, "terminal_tool", 0
 	provider, err := New(context.Background(), cfg)
 	if err != nil {
@@ -336,6 +337,7 @@ func TestProviderHTTPAdapters(t *testing.T) {
 			defer server.Close()
 			cfg := config.Defaults().LLM
 			cfg.Enabled, cfg.Driver, cfg.Model, cfg.APIKeyEnv = true, driver, "test", "EVE_TRAN_TEST_KEY"
+			cfg.SystemPrompt = "Translate using the supplied terminology."
 			cfg.BaseURL = server.URL + "/v1"
 			if driver == "anthropic" {
 				cfg.BaseURL = server.URL

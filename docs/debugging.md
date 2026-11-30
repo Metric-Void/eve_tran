@@ -76,6 +76,10 @@ Translation and opt-in per-mention reranking can incur charges when you press
 
 ## Per-request diagnostics
 
+The **Translation guidance** field accepts the same optional `instructions`
+as the API: document type, audience, tone, or formality. Edit `llm.system_prompt`
+in YAML for operator-wide policy. See [prompt configuration](prompts.md).
+
 Submitting the form runs the actual authenticated `/v1/translate` handler in
 process, with the same body validation, scope, provider, output selection, tool
 budgets, and error handling. It is not a separate mock translation implementation.

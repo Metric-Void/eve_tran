@@ -232,13 +232,20 @@ func (handlers) Translate(ctx context.Context, input api.TranslateRequestObject)
 	if err != nil {
 		return nil, &httpError{400, "invalid_language", "target_language must be a valid BCP-47 language tag"}
 	}
+	instructions := ""
+	if input.Body.Instructions != nil {
+		instructions = *input.Body.Instructions
+	}
+	if err := translation.ValidateInstructions(instructions); err != nil {
+		return nil, &httpError{400, "invalid_instructions", "instructions must contain at most 2000 characters and no NUL"}
+	}
 	state := stateOf(ctx)
 	state.snapshot.TraceRequest(ctx, state.scope)
 	if state.snapshot.Translator == nil {
 		return nil, &httpError{503, "provider_unavailable", "Translation provider is disabled"}
 	}
 	result, err := state.snapshot.Translator.Translate(ctx, translation.Request{
-		Text: input.Body.Text, TargetLanguage: target,
+		Text: input.Body.Text, TargetLanguage: target, Instructions: instructions,
 		Retriever: state.snapshot.Searcher(state.scope),
 	}, nil)
 	if err != nil {

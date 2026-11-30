@@ -92,6 +92,11 @@ components:
           description: BCP-47 language tag; cn is accepted as an alias for zh
           minLength: 2
           maxLength: 35
+        instructions:
+          type: string
+          maxLength: 2000
+          description: Optional translation guidance about document type, audience, tone, or formality. Supplements the configured system prompt without overriding the target language, output contract, or authorized tools.
+          example: This is an alliance announcement. Use clear, moderately formal language.
     TranslationResponse:
       type: object
       additionalProperties: false

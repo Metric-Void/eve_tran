@@ -9,6 +9,7 @@ import (
 	"io"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"eve-tran/internal/glossary"
 	"eve-tran/internal/retrieval"
@@ -29,7 +30,18 @@ const (
 type Request struct {
 	Text           string
 	TargetLanguage string
+	Instructions   string
 	Retriever      retrieval.Searcher
+}
+
+// MaxInstructionsRunes matches the public API's per-request guidance limit.
+const MaxInstructionsRunes = 2000
+
+func ValidateInstructions(value string) error {
+	if !utf8.ValidString(value) || utf8.RuneCountInString(value) > MaxInstructionsRunes || strings.ContainsRune(value, 0) {
+		return errors.New("instructions must be valid text of at most 2000 characters without NUL")
+	}
+	return nil
 }
 
 type Result struct {

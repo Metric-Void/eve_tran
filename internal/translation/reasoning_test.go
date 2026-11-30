@@ -84,6 +84,7 @@ func TestReasoningProviderMappings(t *testing.T) {
 			defer server.Close()
 			cfg := config.Defaults().LLM
 			cfg.Enabled, cfg.Driver, cfg.Model, cfg.BaseURL, cfg.APIKeyEnv = true, test.driver, "fixture", server.URL, "REASONING_FIXTURE_KEY"
+			cfg.SystemPrompt = "Translate using the supplied terminology."
 			cfg.MaxToolRounds = 0
 			if test.driver == "anthropic" {
 				cfg.OutputStrategy = "terminal_tool"

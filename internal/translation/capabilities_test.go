@@ -157,6 +157,7 @@ func TestToollessHTTPModelsKeepUpfrontRetrieval(t *testing.T) {
 				defer server.Close()
 				cfg := config.Defaults().LLM
 				cfg.Enabled, cfg.Driver, cfg.BaseURL, cfg.Model, cfg.APIKeyEnv = true, "openai", server.URL, "fixture", "FIXTURE_MODEL_KEY"
+				cfg.SystemPrompt = "Translate using the supplied terminology."
 				cfg.Capabilities = config.Capabilities{NativeJSONSchema: boolean(native), ToolCalling: boolean(false)}
 				provider, err := New(context.Background(), cfg)
 				if err != nil {

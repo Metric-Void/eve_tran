@@ -46,6 +46,7 @@ func TestSamplingWireFields(t *testing.T) {
 				defer server.Close()
 				cfg := config.Defaults().LLM
 				cfg.Enabled, cfg.Driver, cfg.Model, cfg.BaseURL, cfg.APIKeyEnv = true, driver, "fixture", server.URL, "SAMPLING_FIXTURE_KEY"
+				cfg.SystemPrompt = "Translate using the supplied terminology."
 				cfg.MaxToolRounds = 0
 				if driver == "anthropic" {
 					cfg.OutputStrategy = "terminal_tool"

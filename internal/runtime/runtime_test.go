@@ -150,3 +150,36 @@ func TestGlossaryAliasReloadPinsDictionarySnapshots(t *testing.T) {
 		t.Fatal("invalid alias import replaced active dictionary")
 	}
 }
+
+func TestSystemPromptReloadAndFailedValidation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	write := func(content string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("llm:\n  system_prompt: First operator policy\n")
+	var prepared []string
+	store, err := New(context.Background(), path, func(_ context.Context, cfg config.LLM) (translation.Translator, error) {
+		prepared = append(prepared, cfg.SystemPrompt)
+		return nil, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(store.Close)
+	first := store.Current()
+	write("llm:\n  system_prompt: Second operator policy\n")
+	if err := store.Reload(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	second := store.Current()
+	if second == first || len(prepared) != 2 || prepared[0] != "First operator policy" || prepared[1] != "Second operator policy" {
+		t.Fatal("prompt changes were not passed to the new provider snapshot")
+	}
+	write("llm:\n  system_prompt: \"bad\\0prompt\"\n")
+	if err := store.Reload(context.Background()); err == nil || store.Current() != second || len(prepared) != 2 {
+		t.Fatal("invalid prompt replaced the last-good snapshot")
+	}
+}

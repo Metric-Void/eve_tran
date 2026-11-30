@@ -25,10 +25,10 @@ type handler struct {
 }
 
 type page struct {
-	Text, Target, Status, Result, Error string
-	Events                              []debugtrace.Event
-	Dropped, HTTPStatus                 int
-	DurationMS                          int64
+	Text, Target, Instructions, Status, Result, Error string
+	Events                                            []debugtrace.Event
+	Dropped, HTTPStatus                               int
+	DurationMS                                        int64
 }
 
 func New(store *appruntime.Store, api http.Handler) (http.Handler, error) {
@@ -101,10 +101,10 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, trace := debugtrace.New(r.Context(), key)
 	snapshot.TraceSecrets(ctx)
-	state := page{Text: r.PostForm.Get("text"), Target: r.PostForm.Get("target_language")}
+	state := page{Text: r.PostForm.Get("text"), Target: r.PostForm.Get("target_language"), Instructions: r.PostForm.Get("instructions")}
 	start := time.Now()
 	if r.URL.Path == "/run" {
-		payload, err := json.Marshal(api.TranslationRequest{Text: state.Text, TargetLanguage: state.Target})
+		payload, err := json.Marshal(api.TranslationRequest{Text: state.Text, TargetLanguage: state.Target, Instructions: &state.Instructions})
 		if err != nil {
 			http.Error(w, "Invalid input", 400)
 			return
@@ -128,6 +128,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	state.DurationMS = time.Since(start).Milliseconds()
 	state.Events, state.Dropped = trace.Snapshot()
 	state.Text, state.Target = trace.SafeString(state.Text), trace.SafeString(state.Target)
+	state.Instructions = trace.SafeString(state.Instructions)
 	if r.PostForm.Get("format") == "json" {
 		w.Header().Set("Content-Type", "application/json")
 		// All text passes through the collector's JSON-aware redaction first.
@@ -161,7 +162,8 @@ func (h *handler) formError(w http.ResponseWriter, r *http.Request, key, message
 	w.WriteHeader(status)
 	h.render(w, page{
 		Text: trace.SafeString(r.PostForm.Get("text")), Target: trace.SafeString(r.PostForm.Get("target_language")),
-		Error: message,
+		Instructions: trace.SafeString(r.PostForm.Get("instructions")),
+		Error:        message,
 	})
 }
 
@@ -178,6 +180,7 @@ const pageHTML = `<!doctype html>
 <form method="post" action="/run" autocomplete="off">
 <label for="key">Client API key</label><input id="key" type="password" name="api_key" required autocomplete="off" placeholder="Enter your client API key">
 <label for="target">Target language</label><input id="target" name="target_language" value="{{.Target}}" placeholder="zh, en, fr…" maxlength="35">
+<label for="instructions">Translation guidance (optional)</label><textarea id="instructions" name="instructions" maxlength="2000" placeholder="Article for a public audience; use a moderately formal tone.">{{.Instructions}}</textarea>
 <label for="text">Source text</label><textarea id="text" name="text" maxlength="16000" placeholder="Move the Raven to Jita.">{{.Text}}</textarea>
 <button type="submit">Translate &amp; trace</button><button class="secondary" formaction="/status">Refresh status</button>
 <label for="format">Output</label><select id="format" name="format"><option value="html">Workbench</option><option value="json">Redacted JSON trace</option></select>

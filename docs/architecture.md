@@ -73,6 +73,13 @@ numeric-token counts and markup tag order. Unchanged actions restore the exact
 original. This is not validation of every semantic claim or prevention of all
 unwanted model commentary.
 
+The operator's translation instructions live in `llm.system_prompt`, not a Go
+constant. Optional request `instructions` supply document/audience/style guidance
+within the system message, below configured policy. Application-controlled
+target-language/schema/tool details are appended separately. Guidance is bounded
+and request-local; model interpretation never changes authorization or budgets.
+See [prompts](prompts.md).
+
 ## Data, synchronization, and snapshots
 
 SDE documents contain localized names and human-readable context, not a graph of

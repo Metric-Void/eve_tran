@@ -74,6 +74,10 @@ api_keys:
 
 Clients send the original key; the server stores only its hash.
 
+Translation behavior lives in `llm.system_prompt` in `config.yaml`. The example
+includes the full EVE terminology and language policy; edit it to suit your use.
+An enabled provider requires a nonempty prompt.
+
 ### 3. Start and translate
 
 ```sh
@@ -103,6 +107,24 @@ go run ./cmd/eve-tran -config config.yaml
 PostgreSQL is optional for glossary-only host runs and required for SDE ingestion.
 Before deploying beyond localhost, configure a strong database password, TLS,
 and rate limits; see [deployment](docs/deployment.md).
+
+## Control tone and document style
+
+The optional API `instructions` field adds per-request guidance to the configured
+system prompt:
+
+```json
+{
+  "text": "Move the Raven to Jita.",
+  "target_language": "zh",
+  "instructions": "This is a fleet chat message. Use concise, informal wording."
+}
+```
+
+For an article, try “This is a public alliance article. Use a polished, moderately
+formal tone.” Guidance is limited to 2,000 characters and does not replace the
+base prompt, target language, or API output contract. The debug workbench includes
+the same field. See [prompt configuration](docs/prompts.md).
 
 ## Add your terminology
 
@@ -171,6 +193,7 @@ See [image tags and artifact usage](docs/deployment.md#github-actions).
 
 - [Configuration example](config.example.yaml)
 - [Glossary format](docs/glossaries.md)
+- [System prompt and request guidance](docs/prompts.md)
 - [Dictionary matching and limits](docs/dictionary-retrieval.md)
 - [Debugging and provider settings](docs/debugging.md)
 - [Deployment and live tests](docs/deployment.md)

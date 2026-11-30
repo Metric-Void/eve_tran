@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"eve-tran/internal/sde"
 	"eve-tran/internal/termbase"
@@ -51,6 +52,7 @@ type LLM struct {
 	APIKeyEnv            string            `yaml:"api_key_env"`
 	APIKeyFile           string            `yaml:"api_key_file"`
 	Model                string            `yaml:"model"`
+	SystemPrompt         string            `yaml:"system_prompt"`
 	AuthMode             string            `yaml:"auth_mode"`
 	Timeout              time.Duration     `yaml:"timeout"`
 	MaxOutputTokens      int               `yaml:"max_output_tokens"`
@@ -337,6 +339,10 @@ func (c Config) Validate() error {
 }
 
 func (c LLM) Validate() error {
+	if !utf8.ValidString(c.SystemPrompt) || utf8.RuneCountInString(c.SystemPrompt) > 32000 ||
+		strings.ContainsRune(c.SystemPrompt, 0) || c.Enabled && strings.TrimSpace(c.SystemPrompt) == "" {
+		return errors.New("llm.system_prompt must be valid text of at most 32000 characters and nonempty when enabled")
+	}
 	if err := c.validateSampling(); err != nil {
 		return err
 	}

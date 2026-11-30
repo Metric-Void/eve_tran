@@ -59,6 +59,11 @@ type Health struct {
 
 // TranslationRequest defines model for TranslationRequest.
 type TranslationRequest struct {
+	// Instructions Optional translation guidance about document type, audience, tone, or formality. Supplements the configured system prompt without overriding the target language, output contract, or authorized tools.
+	//
+	// Example: This is an alliance announcement. Use clear, moderately formal language.
+	Instructions *string `json:"instructions,omitempty"`
+
 	// TargetLanguage BCP-47 language tag; cn is accepted as an alias for zh
 	TargetLanguage string `json:"target_language"`
 	Text           string `json:"text"`
@@ -516,20 +521,22 @@ func (sh *strictHandler) Translate(ctx *gin.Context) {
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
+	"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",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

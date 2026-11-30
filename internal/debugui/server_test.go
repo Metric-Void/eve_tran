@@ -76,6 +76,7 @@ func workbench(t *testing.T, includeReasoning bool) (http.Handler, http.Handler,
 	digest := sha256.Sum256([]byte(clientKey))
 	cfg.APIKeys = []config.APIKey{{ID: "alice", Scope: "alice", SHA256: hex.EncodeToString(digest[:])}}
 	cfg.LLM.Enabled, cfg.LLM.Driver, cfg.LLM.Model, cfg.LLM.BaseURL, cfg.LLM.APIKeyEnv = true, "openai", "fixture", provider.URL, "DEBUG_PROVIDER_FIXTURE_KEY"
+	cfg.LLM.SystemPrompt = "Translate EVE text using the supplied terminology."
 	enabled := true
 	cfg.LLM.Reasoning = config.Reasoning{Enabled: &enabled, Effort: "low", IncludeInTrace: includeReasoning}
 	data, _ := yaml.Marshal(cfg)
@@ -106,6 +107,32 @@ func form(handler http.Handler, path, key, format string) *httptest.ResponseReco
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, req)
 	return w
+}
+
+func TestWorkbenchForwardsAndPreservesTranslationGuidance(t *testing.T) {
+	ui, _, calls := workbench(t, false)
+	values := url.Values{
+		"api_key": {clientKey}, "text": {"Raven"}, "target_language": {"zh"},
+		"instructions": {"Formal alliance article for a public audience."}, "format": {"json"},
+	}
+	request := httptest.NewRequest("POST", "/run", strings.NewReader(values.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response := httptest.NewRecorder()
+	ui.ServeHTTP(response, request)
+	if response.Code != 200 || calls.Load() == 0 ||
+		!strings.Contains(response.Body.String(), "Formal alliance article for a public audience.") ||
+		!strings.Contains(response.Body.String(), "Caller-supplied translation guidance") {
+		t.Fatal("workbench guidance did not reach the actual prompt trace")
+	}
+	values.Set("api_key", "invalid-client-key")
+	values.Set("format", "html")
+	request = httptest.NewRequest("POST", "/run", strings.NewReader(values.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response = httptest.NewRecorder()
+	ui.ServeHTTP(response, request)
+	if response.Code != 401 || !strings.Contains(response.Body.String(), "Formal alliance article for a public audience.") {
+		t.Fatal("authentication error lost caller guidance")
+	}
 }
 
 func TestWorkbenchAuthScopeRedactionAndEscaping(t *testing.T) {

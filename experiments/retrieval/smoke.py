@@ -20,6 +20,7 @@ def main():
     parser.add_argument("--base", default="http://127.0.0.1:8081")
     parser.add_argument("--max-cases", type=int, choices=range(1, 4), default=1)
     parser.add_argument("--case", help="Run only the named reference case")
+    parser.add_argument("--instructions", default="", help="Optional request-local translation guidance")
     parser.add_argument("--output", default=".cache/dictionary-live.json")
     args = parser.parse_args()
     key = os.environ.get("EVE_TRAN_CLIENT_KEY")
@@ -33,7 +34,8 @@ def main():
     output = []
     for case in cases[:args.max_cases]:
         form = urllib.parse.urlencode({
-            "api_key": key, "text": case["text"], "target_language": "en", "format": "json"
+            "api_key": key, "text": case["text"], "target_language": "en", "format": "json",
+            "instructions": args.instructions,
         }).encode()
         request = urllib.request.Request(args.base + "/run", data=form, headers={
             "Content-Type": "application/x-www-form-urlencoded"

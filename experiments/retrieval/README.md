@@ -39,6 +39,8 @@ EVE_TRAN_CLIENT_KEY='<client key>' uv run experiments/retrieval/smoke.py --max-c
 This invokes the running debug API with the actual configured glossary/model.
 Default: one case; maximum: three. Tools/reranking follow active configuration.
 Use `--case small_ship_fleet` to check only the fleet example.
+Use `--instructions "Alliance article; use a moderately formal tone."` for
+request-local guidance; the configured `llm.system_prompt` remains the base policy.
 Private credential-redacted traces are saved only to ignored `.cache/`.
 
 `TestDictionaryAliasLiveSmoke` separately tests an explicitly supplied in-memory
