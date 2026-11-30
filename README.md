@@ -163,7 +163,9 @@ When changing the OpenAPI contract, regenerate bindings with `go generate ./api`
 and database-backed race tests. After tests pass, it builds and health-checks the
 non-root `linux/amd64` production image and uploads a downloadable image artifact.
 It runs on pull requests, `main`, `v*` tags, and manual dispatch.
-Images are **not published to a registry**. See [artifact usage](docs/deployment.md#github-actions).
+Trusted `main` and version-tag runs also publish the tested image to GitHub
+Container Registry (GHCR); pull requests never publish.
+See [image tags and artifact usage](docs/deployment.md#github-actions).
 
 ## Further reading
 

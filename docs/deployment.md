@@ -10,10 +10,31 @@ and manual dispatch:
 2. After tests pass, build the Dockerfile's non-root `runtime` target for
    `linux/amd64` and health-check it with read-only public configuration.
 3. Upload a seven-day image artifact named `eve-tran-linux-amd64-<commit>`.
+4. On trusted `main` / `v*` runs, publish that exact tested image to
+   `ghcr.io/<owner>/<repository>` (lowercase).
 
-Actions are pinned by commit. Jobs have read-only repository permissions and
-receive no provider secrets; paid live tests do not run. Images are built on
-pull requests too, but are **not pushed to any registry**.
+Actions are pinned by commit. Test/build jobs have read-only repository
+permissions and no provider secrets; paid live tests do not run. A separate
+publish job alone receives `packages: write` and logs in using `GITHUB_TOKEN`.
+Pull requests build artifacts but never publish or receive package-write access.
+Manual runs publish only when targeting `main` or a `v*` tag.
+
+For this repository, the image is `ghcr.io/metric-void/eve_tran`:
+
+| Tag | Meaning |
+| --- | --- |
+| `latest`, `main` | Latest successful `main` build |
+| `sha-<full commit>` | Commit-specific image; recommended for pinned deployments |
+| `v1.2.3`, `1.2.3` | Image built from the matching version tag |
+
+Packages appear only after the updated publish job successfully pushes.
+Publishing needs the repository's Actions token to have package-write access;
+organization policies or an existing package's access settings can restrict it.
+New packages are commonly private. Make the package public deliberately, or
+authenticate deployment hosts with a token allowed to read it (`read:packages`,
+with any required organization authorization). No registry PAT is needed in CI.
+
+Artifacts are still available even on PR runs.
 Download/extract the artifact and load it locally:
 
 ```sh
