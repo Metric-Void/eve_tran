@@ -25,6 +25,7 @@ type Term struct {
 	Context   string            `json:"context"`
 	Slang     string            `json:"slang"`
 	Source    string            `json:"source,omitempty"`
+	Glossary  string            `json:"glossary,omitempty"`
 }
 
 type Snapshot struct {
@@ -36,6 +37,9 @@ type Snapshot struct {
 func Load(paths map[string]string) (*Snapshot, error) {
 	s := &Snapshot{scopes: map[string][]Term{}}
 	hash := sha256.New()
+	// Storage previously materialized implicit shared/override views. A new
+	// namespace prevents reusing those immutable generations after migration.
+	hash.Write([]byte("glossary-isolated-v2\n"))
 	scopes := make([]string, 0, len(paths))
 	for scope := range paths {
 		scopes = append(scopes, scope)
@@ -172,7 +176,7 @@ func Parse(input io.Reader) ([]Term, error) {
 // IDs are storage identities, not user-maintained row numbers. JSON sorts map
 // keys, so language-column order and CSV-row order do not affect the result.
 // Hash the entire parsed entry to keep homonyms with different sense context
-// distinct. Explicit IDs remain available for cross-scope partial overrides.
+// distinct. IDs never override entries in another glossary.
 func automaticID(term Term) string {
 	term.ID = ""
 	data, _ := json.Marshal(term) // Term contains only strings and string maps.
@@ -180,33 +184,45 @@ func automaticID(term Term) string {
 	return "auto-" + hex.EncodeToString(sum[:])
 }
 
-// ForScope returns copies: callers cannot mutate the shared request snapshot.
+// ForScope returns exactly one glossary, with no implicit scopes or overrides.
 func (s *Snapshot) ForScope(scope string) []Term {
-	byID := map[string]Term{}
-	merge := func(terms []Term) {
-		for _, term := range terms {
-			if term.Slang == "" {
-				term.Slang = byID[term.ID].Slang
-			}
+	return s.ForScopes([]string{scope})
+}
+
+// NormalizeScopes returns an owned canonical set. Ordering grants no priority.
+func NormalizeScopes(scopes []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(scopes))
+	for _, scope := range scopes {
+		if !seen[scope] {
+			seen[scope] = true
+			out = append(out, scope)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// ForScopes returns independent records and owned maps from exactly this set.
+// Identical IDs/contents in different glossaries are intentionally preserved.
+func (s *Snapshot) ForScopes(scopes []string) []Term {
+	out := []Term{}
+	for _, scope := range NormalizeScopes(scopes) {
+		for _, term := range s.scopes[scope] {
 			names := map[string]string{}
-			for lang, value := range byID[term.ID].Names {
-				names[lang] = value
-			}
 			for lang, value := range term.Names {
 				names[lang] = value
 			}
 			term.Names = names
-			byID[term.ID] = term
+			term.Glossary = scope
+			out = append(out, term)
 		}
 	}
-	merge(s.scopes["shared"])
-	if scope != "shared" {
-		merge(s.scopes[scope])
-	}
-	out := make([]Term, 0, len(byID))
-	for _, term := range byID {
-		out = append(out, term)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Glossary != out[j].Glossary {
+			return out[i].Glossary < out[j].Glossary
+		}
+		return out[i].ID < out[j].ID
+	})
 	return out
 }

@@ -81,17 +81,21 @@ func TestImportIsolationSlangAndVersions(t *testing.T) {
 	ctx := context.Background()
 	snapshot, paths := fixtures(t)
 	for i := 0; i < 2; i++ {
-		if err := store.Import(ctx, snapshot, []string{"alice", "bob"}); err != nil {
+		if err := store.Import(ctx, snapshot, []string{"shared", "alice", "bob"}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	var count int
-	if err := store.pool.QueryRow(ctx, `SELECT count(*) FROM glossary_documents`).Scan(&count); err != nil || count != 7 {
+	if err := store.pool.QueryRow(ctx, `SELECT count(*) FROM glossary_documents`).Scan(&count); err != nil || count != 4 {
 		t.Fatalf("idempotent materialization: count=%d error=%v", count, err)
 	}
-	docs, err := store.searchDictionary(ctx, snapshot.Revision, "alice", "", "Raven", 10)
-	if err != nil || len(docs) != 1 || docs[0].Names["zh"] != "乌鸦舰" || docs[0].Slang != "乌鸦" {
-		t.Fatalf("scoped fallback/slang: %#v %v", docs, err)
+	docs, err := store.searchDictionary(ctx, snapshot.Revision, "alice", "", "乌鸦舰", 10)
+	if err != nil || len(docs) != 1 || docs[0].Names["zh"] != "乌鸦舰" || docs[0].Slang != "" || docs[0].Names["en"] != "" {
+		t.Fatalf("independent scope fields: %#v %v", docs, err)
+	}
+	docs, err = store.searchDictionaries(ctx, snapshot.Revision, []string{"shared", "alice"}, "", "Raven 乌鸦舰", 10)
+	if err != nil || len(docs) != 2 || docs[0].Glossary == docs[1].Glossary {
+		t.Fatalf("duplicate IDs across scopes collapsed: %v %v", docs, err)
 	}
 	docs, err = store.searchDictionary(ctx, snapshot.Revision, "alice", "", "SecretEngine 开cyno", 10)
 	if err != nil || len(docs) != 0 {
@@ -108,7 +112,7 @@ func TestImportIsolationSlangAndVersions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Import(ctx, next, []string{"alice", "bob"}); err != nil {
+	if err := store.Import(ctx, next, []string{"shared", "alice", "bob"}); err != nil {
 		t.Fatal(err)
 	}
 	current, err := store.searchDictionary(ctx, next.Revision, "shared", "", "Raven", 10)
@@ -118,6 +122,19 @@ func TestImportIsolationSlangAndVersions(t *testing.T) {
 	old, err := store.searchDictionary(ctx, snapshot.Revision, "shared", "", "Raven", 10)
 	if err != nil || len(old) != 1 {
 		t.Fatal("old in-flight generation was modified")
+	}
+}
+
+func TestImportDoesNotInventSharedScope(t *testing.T) {
+	store := testStore(t)
+	snapshot, _ := fixtures(t)
+	ctx := context.Background()
+	if err := store.Import(ctx, snapshot, []string{"alice"}); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := store.pool.QueryRow(ctx, `SELECT count(*) FROM glossary_documents WHERE generation=$1 AND scope <> 'alice'`, snapshot.Revision).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("import materialized implicit scope: count=%d err=%v", count, err)
 	}
 }
 
@@ -135,7 +152,7 @@ func TestImportRollsBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Import(ctx, snapshot, nil); err == nil {
+	if err := store.Import(ctx, snapshot, []string{"shared"}); err == nil {
 		t.Fatal("fixture constraint did not reject import")
 	}
 	var count int
@@ -155,7 +172,7 @@ func TestIDFreeCSVImportsAndProjectsNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if err := store.Import(ctx, snapshot, nil); err != nil {
+	if err := store.Import(ctx, snapshot, []string{"shared"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, query := range []string{"轻拦", "Dictor"} {
@@ -180,6 +197,10 @@ func TestIDFreeCSVImportsAndProjectsNames(t *testing.T) {
 // not the removed SQL token/vector search. Runtime shares built indexes rather
 // than rebuilding on each lookup as this small-fixture test helper does.
 func (s *Store) searchDictionary(ctx context.Context, revision, scope, generation, query string, limit int) ([]glossary.Term, error) {
+	return s.searchDictionaries(ctx, revision, []string{scope}, generation, query, limit)
+}
+
+func (s *Store) searchDictionaries(ctx context.Context, revision string, scopes []string, generation, query string, limit int) ([]glossary.Term, error) {
 	public, err := s.DictionaryEntries(ctx, generation)
 	if err != nil {
 		return nil, err
@@ -188,7 +209,7 @@ func (s *Store) searchDictionary(ctx context.Context, revision, scope, generatio
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT document FROM glossary_documents WHERE generation=$1 AND scope=$2 ORDER BY document_id`, revision, scope)
+	rows, err := s.pool.Query(ctx, `SELECT document FROM glossary_documents WHERE generation=$1 AND scope=ANY($2::text[]) ORDER BY scope,document_id`, revision, scopes)
 	if err != nil {
 		return nil, err
 	}

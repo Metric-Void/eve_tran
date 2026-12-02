@@ -44,7 +44,9 @@ type Engine struct {
 	Reranker Reranker
 }
 
-func entryKey(e Entry) string { return e.Term.Source + "\x00" + e.Term.ID }
+// Storage IDs are only unique within a glossary, never a cross-glossary
+// equivalence or override instruction.
+func entryKey(e Entry) string { return e.Term.Source + "\x00" + e.Term.Glossary + "\x00" + e.Term.ID }
 func (r Result) Terms() []glossary.Term {
 	out := []glossary.Term{}
 	seen := map[string]bool{}
@@ -231,10 +233,15 @@ func (e Engine) Lookup(ctx context.Context, query string) (Result, error) {
 			copyEntry.Term.Context = string(runes[:min(len(runes), e.Options.MaxContextRunes)])
 			mention.Candidates = append(mention.Candidates, Candidate{copyEntry, c.score, c.name, c.method})
 		}
-		if len(mention.Candidates) > e.Options.CandidatesPerMention {
-			result.OmittedCandidates += len(mention.Candidates) - e.Options.CandidatesPerMention
-			mention.Candidates = mention.Candidates[:e.Options.CandidatesPerMention]
+		kept := []Candidate{}
+		for at, c := range mention.Candidates {
+			if at < e.Options.CandidatesPerMention || c.Entry.Table == "glossary" {
+				kept = append(kept, c)
+			} else {
+				result.OmittedCandidates++
+			}
 		}
+		mention.Candidates = kept
 		result.Mentions = append(result.Mentions, mention)
 	}
 	if e.Options.RerankAmbiguous && e.Reranker != nil {
@@ -258,8 +265,17 @@ func (e Engine) Lookup(ctx context.Context, query string) (Result, error) {
 			}
 			failurelog.Stage(ctx, "retrieval")
 			filtered := []Candidate{}
+			returned := map[string]bool{}
 			for _, doc := range ranked {
-				if c, ok := byID[doc.Source+"\x00"+doc.ID]; ok {
+				key := entryKey(Entry{Term: doc})
+				if c, ok := byID[key]; ok && !returned[key] {
+					filtered = append(filtered, c)
+					returned[key] = true
+				}
+			}
+			// Reranking changes order, not authorization or candidate membership.
+			for _, c := range m.Candidates {
+				if key := entryKey(c.Entry); !returned[key] {
 					filtered = append(filtered, c)
 				}
 			}
@@ -377,59 +393,76 @@ func (e Engine) budget(r Result) Result {
 		r.Mentions[at].Candidates = []Candidate{}
 	}
 	entries, characters := 0, 0
-	// Reserve the minimum payload for each mention before spending the shared
-	// budget on prose descriptions. Names and provenance must not lose to lore.
-	for at, m := range original {
-		if len(m.Candidates) == 0 {
-			continue
-		}
-		c := m.Candidates[0]
+	positions := make([][]int, len(original))
+	reserve := func(at, depth int) {
+		c := original[at].Candidates[depth]
 		c.Entry.Term.Context = ""
 		raw, _ := json.Marshal(c)
 		size := len([]rune(string(raw)))
 		if entries >= e.Options.MaxCandidates || characters+size > e.Options.MaxPayloadRunes {
 			r.Truncated = true
 			r.OmittedCandidates++
-			continue
+			return
 		}
 		r.Mentions[at].Candidates = append(r.Mentions[at].Candidates, c)
+		positions[at] = append(positions[at], depth)
 		entries++
 		characters += size
 	}
-	pending := entries
+	// Reserve the minimum payload for each mention before spending the shared
+	// budget on prose descriptions. Names and provenance must not lose to lore.
 	for at, m := range original {
-		if len(r.Mentions[at].Candidates) == 0 {
+		if len(m.Candidates) == 0 {
 			continue
 		}
-		allowance := (e.Options.MaxPayloadRunes - characters) / pending
-		base := r.Mentions[at].Candidates[0]
-		baseRaw, _ := json.Marshal(base)
-		baseSize := len([]rune(string(baseRaw)))
-		contextRunes := []rune(m.Candidates[0].Entry.Term.Context)
-		low, high := 0, len(contextRunes)
-		for low < high {
-			mid := (low + high + 1) / 2
-			c := base
-			c.Entry.Term.Context = string(contextRunes[:mid])
-			raw, _ := json.Marshal(c)
-			if len([]rune(string(raw)))-baseSize <= allowance {
-				low = mid
-			} else {
-				high = mid - 1
+		reserve(at, 0)
+	}
+	maxDepth := 0
+	for _, m := range original {
+		maxDepth = max(maxDepth, len(m.Candidates))
+	}
+	// Reserve all authored alternatives before spending on descriptions or
+	// optional public alternatives; IDs from different glossaries never collide.
+	for depth := 1; depth < maxDepth; depth++ {
+		for at, m := range original {
+			if depth < len(m.Candidates) && m.Candidates[depth].Entry.Table == "glossary" {
+				reserve(at, depth)
 			}
 		}
-		base.Entry.Term.Context = string(contextRunes[:low])
-		raw, _ := json.Marshal(base)
-		characters += len([]rune(string(raw))) - baseSize
-		r.Mentions[at].Candidates[0] = base
-		if low < len(contextRunes) {
-			r.ShortenedContexts++
-		}
-		pending--
 	}
-	for depth := 1; depth < e.Options.CandidatesPerMention; depth++ {
+	pending := entries
+	for at := range original {
+		for candidateAt, depth := range positions[at] {
+			allowance := (e.Options.MaxPayloadRunes - characters) / pending
+			base := r.Mentions[at].Candidates[candidateAt]
+			baseRaw, _ := json.Marshal(base)
+			baseSize := len([]rune(string(baseRaw)))
+			contextRunes := []rune(original[at].Candidates[depth].Entry.Term.Context)
+			low, high := 0, len(contextRunes)
+			for low < high {
+				mid := (low + high + 1) / 2
+				c := base
+				c.Entry.Term.Context = string(contextRunes[:mid])
+				raw, _ := json.Marshal(c)
+				if len([]rune(string(raw)))-baseSize <= allowance {
+					low = mid
+				} else {
+					high = mid - 1
+				}
+			}
+			base.Entry.Term.Context = string(contextRunes[:low])
+			raw, _ := json.Marshal(base)
+			characters += len([]rune(string(raw))) - baseSize
+			r.Mentions[at].Candidates[candidateAt] = base
+			if low < len(contextRunes) {
+				r.ShortenedContexts++
+			}
+			pending--
+		}
+	}
+	for depth := 1; depth < maxDepth; depth++ {
 		for at, m := range original {
-			if depth >= len(m.Candidates) {
+			if depth >= len(m.Candidates) || m.Candidates[depth].Entry.Table == "glossary" {
 				continue
 			}
 			c := m.Candidates[depth]

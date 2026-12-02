@@ -29,7 +29,7 @@ func TestAtomicReloadAndKeyRotation(t *testing.T) {
 	cfg.Glossaries["shared"] = "words.csv"
 	setKey := func(token string) {
 		digest := sha256.Sum256([]byte(token))
-		cfg.APIKeys = []config.APIKey{{ID: "client", Scope: "shared", SHA256: hex.EncodeToString(digest[:])}}
+		cfg.APIKeys = []config.APIKey{{ID: "client", Scopes: []string{"shared"}, SHA256: hex.EncodeToString(digest[:])}}
 		data, err := yaml.Marshal(cfg)
 		if err != nil {
 			t.Fatal(err)
@@ -116,7 +116,9 @@ func TestGlossaryAliasReloadPinsDictionarySnapshots(t *testing.T) {
 		}
 	}
 	write("en,slang\nHaven,OldNest\n")
-	if err := os.WriteFile(path, []byte("glossaries:\n  shared: words.csv\n"), 0600); err != nil {
+	hash := sha256.Sum256([]byte("client"))
+	contents := "glossaries:\n  shared: words.csv\napi_keys:\n  - id: client\n    sha256: " + hex.EncodeToString(hash[:]) + "\n    scopes: [shared]\n"
+	if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
@@ -131,7 +133,7 @@ func TestGlossaryAliasReloadPinsDictionarySnapshots(t *testing.T) {
 		t.Fatal(err)
 	}
 	current := store.Current()
-	if old.glossaryDictionaries["shared"] == current.glossaryDictionaries["shared"] {
+	if old.glossaryDictionaries[scopeSetKey([]string{"shared"})] == current.glossaryDictionaries[scopeSetKey([]string{"shared"})] {
 		t.Fatal("changed CSV retained its old name index")
 	}
 	for _, check := range []struct {

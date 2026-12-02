@@ -11,8 +11,10 @@ docker compose --profile debug up -d --build debug adminer
 Open **http://127.0.0.1:8081/**. Enter the value of `EVE_TRAN_DEBUG_API_KEY`, or
 an existing client API key configured in `api_keys`. This is **not** your
 OpenRouter/OpenAI/provider credential. The optional debug key grants access only
-to the shared glossary, exists only in the debug process environment, and is
-stored in the runtime as a SHA-256 digest.
+to the glossaries explicitly listed in `debug.scopes` (default `[]`, public SDE
+only), exists only in the debug process environment, and is stored in the
+runtime as a SHA-256 digest. For example, `debug.scopes: [shared, alliance]`
+authorizes those two ordinary glossary names; neither is implicitly included.
 
 The same debug process serves:
 
@@ -53,7 +55,7 @@ with SQL edits: database contents are derived indexes, not authoritative config.
 
 Each action requires the key again. No authentication cookies or browser storage
 are used. Invalid keys, cross-origin submissions, and oversized forms are rejected
-before calling a model. Existing user keys retain their original glossary scope.
+before calling a model. Existing configured keys retain their explicit glossary assignments.
 
 Client authentication uses plain SHA-256, not HMAC. Store the hex digest in
 `api_keys[].sha256` and enter the original key in the form. Explicitly configured

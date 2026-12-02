@@ -19,12 +19,33 @@ func TestDebugEphemeralKeyDoesNotModifyConfiguration(t *testing.T) {
 	if err != nil || !cfg.Debug.Enabled || len(cfg.APIKeys) != 1 {
 		t.Fatalf("debug key configuration failed: %v", err)
 	}
-	if cfg.APIKeys[0].Scope != "shared" || cfg.APIKeys[0].SHA256 == key {
-		t.Fatal("debug key must be hashed and shared-only")
+	if len(cfg.APIKeys[0].AssignedScopes()) != 0 || cfg.APIKeys[0].SHA256 == key {
+		t.Fatal("debug key must be hashed and have no implicit glossary access")
 	}
 	data, _ := os.ReadFile(path)
 	if string(data) != source {
 		t.Fatal("debug override modified real configuration")
+	}
+}
+
+func TestDebugKeyUsesOnlyConfiguredScopes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	data := "debug:\n  enabled: true\n  scopes: [b, a, b]\nglossaries:\n  a: a.csv\n  b: b.csv\n  shared: common.csv\n"
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EVE_TRAN_DEBUG_API_KEY", "local-debug-client-key-32-characters-long")
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scopes := cfg.APIKeys[0].AssignedScopes()
+	if len(scopes) != 2 || scopes[0] != "a" || scopes[1] != "b" {
+		t.Fatalf("unexpected debug grants: %v", scopes)
+	}
+	cfg.Debug.Scopes = []string{"unknown"}
+	if cfg.Validate() == nil {
+		t.Fatal("unconfigured debug scope accepted")
 	}
 }
 

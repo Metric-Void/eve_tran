@@ -53,7 +53,7 @@ func setupConfigured(t *testing.T, provider translation.Translator, configure fu
 	cfg.Glossaries["shared"] = words
 	cfg.Server.MaxBodyBytes = 1024
 	digest := sha256.Sum256([]byte(token))
-	cfg.APIKeys = []config.APIKey{{ID: "client", Scope: "shared", SHA256: hex.EncodeToString(digest[:])}}
+	cfg.APIKeys = []config.APIKey{{ID: "client", Scopes: []string{"shared"}, SHA256: hex.EncodeToString(digest[:])}}
 	if configure != nil {
 		configure(&cfg)
 	}

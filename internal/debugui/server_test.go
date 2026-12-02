@@ -74,7 +74,7 @@ func workbench(t *testing.T, includeReasoning bool) (http.Handler, http.Handler,
 		cfg.Glossaries[scope] = path
 	}
 	digest := sha256.Sum256([]byte(clientKey))
-	cfg.APIKeys = []config.APIKey{{ID: "alice", Scope: "alice", SHA256: hex.EncodeToString(digest[:])}}
+	cfg.APIKeys = []config.APIKey{{ID: "alice", Scopes: []string{"shared", "alice"}, SHA256: hex.EncodeToString(digest[:])}}
 	cfg.LLM.Enabled, cfg.LLM.Driver, cfg.LLM.Model, cfg.LLM.BaseURL, cfg.LLM.APIKeyEnv = true, "openai", "fixture", provider.URL, "DEBUG_PROVIDER_FIXTURE_KEY"
 	cfg.LLM.SystemPrompt = "Translate EVE text using the supplied terminology."
 	enabled := true

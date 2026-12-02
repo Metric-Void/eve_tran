@@ -346,7 +346,7 @@ func (e *Eino) Translate(ctx context.Context, request Request, terms []glossary.
 	activeTools := tools
 	if dictionary != nil {
 		candidates = nil // Grouped candidates already contain their own payload.
-		prompt += "\nterminology_matches groups candidate senses by matched source span. Offsets refer to normalized source text, not output positions. Use the complete original source_text for translation. A fuzzy name match or equivalent-name expansion is evidence, not a forced entity link."
+		prompt += "\nterminology_matches groups candidate senses by matched source span. Offsets refer to normalized source text, not output positions. Use the complete original source_text for translation. A fuzzy name match or equivalent-name expansion is evidence, not a forced entity link. The glossary field identifies an explicitly authorized source dictionary, not priority. Candidates from different glossaries remain independent alternatives even when their opaque internal IDs coincide; do not merge fields or infer precedence from IDs or scope ordering."
 	}
 	payload, err := json.Marshal(struct {
 		Text       string           `json:"source_text"`

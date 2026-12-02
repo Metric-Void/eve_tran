@@ -73,7 +73,7 @@ func TestChineseEntityRetrievalRecoversBaseGroupAndOfficialAlias(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Import(context.Background(), terms, nil); err != nil {
+	if err := store.Import(context.Background(), terms, []string{"shared"}); err != nil {
 		t.Fatal(err)
 	}
 	docs, err := store.searchDictionary(context.Background(), terms.Revision, "shared", state.Generation, "开着台风进故土 762掠夺不及吾", 20)
@@ -255,7 +255,7 @@ func TestSDEGroundingKeepsSensesAndTenantIsolation(t *testing.T) {
 	if err := store.Import(ctx, snapshot, []string{"alice", "bob"}); err != nil {
 		t.Fatal(err)
 	}
-	docs, err := store.searchDictionary(ctx, snapshot.Revision, "alice", result.Generation, "Raven", 10)
+	docs, err := store.searchDictionary(ctx, snapshot.Revision, "alice", result.Generation, "乌鸦舰 Raven", 10)
 	if err != nil || len(docs) != 2 || docs[0].Names["zh"] != "乌鸦舰" ||
 		docs[1].Source != "sde" || docs[1].Names["zh"] != "乌鸦级" {
 		t.Fatalf("distinct custom/official senses: %#v %v", docs, err)

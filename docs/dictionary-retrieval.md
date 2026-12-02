@@ -42,8 +42,9 @@ recalculation.
    their context, source and names. The translation model resolves the sense.
 5. **Coverage-first budgeting:** candidates stay grouped by source mention.
    Selection reserves names/provenance for one candidate at each mention first,
-   then shares the remaining budget across short descriptions before adding
-   second/third senses. `shortened_contexts` reports adaptive description clipping.
+   then for additional authored glossary alternatives. Only afterward does it
+   share the remaining budget across descriptions and optional public senses.
+   `shortened_contexts` reports adaptive description clipping.
    The budget is configured independently of the older 20-entry search
    call. If a mention/candidate limit requires dropping whole groups, positions
    are sampled across the message rather than only taking its beginning.
@@ -75,7 +76,7 @@ See the complete `retrieval` block in `config.example.yaml`. Key controls:
 | `min_edit_similarity` | 0.8 | Minimum normalized edit similarity |
 | `min_edit_runes` | 4 | Do not guess substitutions in very short names |
 | `max_edits` | 2 | Maximum Unicode insert/delete/substitute operations |
-| `candidates_per_mention` | 3 | Candidate senses retained for each mention |
+| `candidates_per_mention` | 3 | Ordinary per-mention selection cap; explicit glossary alternatives are retained beyond it, subject to global candidate/payload budgets |
 | `max_mentions` / `max_candidates` | 256 / 256 | Context work limits |
 | `max_context_runes` | 240 | Description payload per candidate |
 | `max_payload_runes` | 48000 | Serialized candidate payload budget |

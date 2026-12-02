@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"os"
@@ -29,7 +30,7 @@ type Factory func(context.Context, config.LLM) (translation.Translator, error)
 
 type credential struct {
 	digest []byte
-	scope  string
+	scopes []string
 }
 
 type Snapshot struct {
@@ -49,11 +50,13 @@ type Snapshot struct {
 	glossaryDictionaries map[string]*termbase.Index
 }
 
-func (s *Snapshot) Searcher(scope string) retrieval.Searcher {
-	private := s.glossaryDictionaries[scope]
-	if private == nil {
-		private = s.glossaryDictionaries["shared"]
-	}
+func scopeSetKey(scopes []string) string {
+	data, _ := json.Marshal(glossary.NormalizeScopes(scopes))
+	return string(data)
+}
+
+func (s *Snapshot) Searcher(scopes ...string) retrieval.Searcher {
+	private := s.glossaryDictionaries[scopeSetKey(scopes)]
 	return termbase.Engine{Public: s.publicDictionary, Glossary: private,
 		Options: s.retrievalSettings, Reranker: s.ranker}
 }
@@ -87,17 +90,17 @@ func (s *Snapshot) TraceSecrets(ctx context.Context) {
 	}
 }
 
-func (s *Snapshot) TraceRequest(ctx context.Context, scope string) {
+func (s *Snapshot) TraceRequest(ctx context.Context, scopes []string) {
 	s.TraceSecrets(ctx)
 	debugtrace.Add(ctx, "request.snapshot", map[string]any{
-		"scope": scope, "grounding": s.GroundingMode(), "glossary_generation": s.Glossary.Revision,
+		"scopes": scopes, "grounding": s.GroundingMode(), "glossary_generation": s.Glossary.Revision,
 		"sde_generation": s.sdeState.Generation, "sde_release": s.sdeState.Release,
 	})
 }
 
-func (s *Snapshot) DebugStatus(ctx context.Context, scope string) map[string]any {
-	status := map[string]any{"scope": scope, "grounding": s.GroundingMode(),
-		"glossary_generation": s.Glossary.Revision, "glossary_entries": len(s.Glossary.ForScope(scope)),
+func (s *Snapshot) DebugStatus(ctx context.Context, scopes []string) map[string]any {
+	status := map[string]any{"scopes": scopes, "grounding": s.GroundingMode(),
+		"glossary_generation": s.Glossary.Revision, "glossary_entries": len(s.Glossary.ForScopes(scopes)),
 		"sde_release": s.sdeState.Release, "sde_pending_release": s.sdeTarget.Release,
 		"awaiting_sde":     s.AwaitingSDE(),
 		"provider_enabled": s.Translator != nil}
@@ -115,19 +118,19 @@ func (s *Snapshot) DebugStatus(ctx context.Context, scope string) map[string]any
 	return status
 }
 
-func (s *Snapshot) Authenticate(token string) (string, bool) {
+func (s *Snapshot) Authenticate(token string) ([]string, bool) {
 	// Configured digests are authoritative; do not silently reject a matching
 	// key based on an undocumented minimum length. Keep the work bound.
 	if len(token) == 0 || len(token) > 512 {
-		return "", false
+		return nil, false
 	}
 	digest := sha256.Sum256([]byte(token))
 	for _, key := range s.keys {
 		if subtle.ConstantTimeCompare(digest[:], key.digest) == 1 {
-			return key.scope, true
+			return append([]string{}, key.scopes...), true
 		}
 	}
-	return "", false
+	return nil, false
 }
 
 type Store struct {
@@ -253,7 +256,7 @@ func (s *Store) Reload(ctx context.Context) error {
 	}
 	for _, key := range cfg.APIKeys {
 		digest, _ := hex.DecodeString(key.SHA256) // Already validated by config.Load.
-		next.keys = append(next.keys, credential{digest: digest, scope: key.Scope})
+		next.keys = append(next.keys, credential{digest: digest, scopes: key.AssignedScopes()})
 	}
 	if err := next.prepareDictionaries(ctx, s.Current()); err != nil {
 		return err

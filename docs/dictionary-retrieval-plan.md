@@ -213,7 +213,9 @@ The persistent debug database/Adminer remain running; only `db-test` is stopped.
 At the user's request, `id` is now optional in CSV (including blank cells in
 legacy files). Deterministic opaque internal identities hash parsed row content,
 not position, retaining distinct aliases/senses and stable identities on reorder.
-Explicit legacy IDs remain for intentional partial cross-scope overrides.
+Explicit legacy IDs originally supported partial cross-scope overrides.
+That historical behavior is superseded by the current explicit, non-overriding
+scope-set design; see [glossary assignments](glossaries.md#explicit-glossary-assignments).
 Removed the ID column from the actual example glossary without changing its
 names, slang, policies or contexts. Added parser/order/alias/duplicate tests,
 ID-free atomic reload coverage, and real SQL import/name-projection checks.

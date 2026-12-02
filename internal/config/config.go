@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -17,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"eve-tran/internal/failurelog"
+	"eve-tran/internal/glossary"
 	"eve-tran/internal/sde"
 	"eve-tran/internal/termbase"
 
@@ -42,9 +44,30 @@ type Server struct {
 }
 
 type APIKey struct {
-	ID     string `yaml:"id"`
-	SHA256 string `yaml:"sha256"`
-	Scope  string `yaml:"scope"`
+	ID     string   `yaml:"id"`
+	SHA256 string   `yaml:"sha256"`
+	Scope  string   `yaml:"scope"` // Deprecated: one explicit glossary, no implicit access.
+	Scopes []string `yaml:"scopes"`
+}
+
+func (k APIKey) AssignedScopes() []string {
+	if k.Scope != "" {
+		return []string{k.Scope}
+	}
+	return glossary.NormalizeScopes(k.Scopes)
+}
+
+func (k APIKey) MarshalYAML() (any, error) {
+	// Preserve absent versus explicitly empty scope lists, including legacy
+	// single-scope fixtures/configuration round trips.
+	out := map[string]any{"id": k.ID, "sha256": k.SHA256}
+	if k.Scope != "" {
+		out["scope"] = k.Scope
+	}
+	if k.Scopes != nil {
+		out["scopes"] = k.Scopes
+	}
+	return out, nil
 }
 
 type LLM struct {
@@ -73,9 +96,10 @@ type LLM struct {
 }
 
 type Debug struct {
-	Enabled          bool   `yaml:"enabled"`
-	Address          string `yaml:"address"`
-	AllowNonLoopback bool   `yaml:"allow_non_loopback"`
+	Enabled          bool     `yaml:"enabled"`
+	Address          string   `yaml:"address"`
+	AllowNonLoopback bool     `yaml:"allow_non_loopback"`
+	Scopes           []string `yaml:"scopes"`
 }
 
 type Reasoning struct {
@@ -253,12 +277,17 @@ func Load(path string) (Config, error) {
 				}
 			}
 			if !found {
-				cfg.APIKeys = append(cfg.APIKeys, APIKey{ID: "debug-session", Scope: "shared", SHA256: digest})
+				cfg.APIKeys = append(cfg.APIKeys, APIKey{ID: "debug-session", Scopes: glossary.NormalizeScopes(cfg.Debug.Scopes), SHA256: digest})
 			}
 		}
 	}
 	if err := cfg.Validate(); err != nil {
 		return cfg, err
+	}
+	for _, key := range cfg.APIKeys {
+		if key.Scope != "" {
+			slog.Warn("legacy api_keys.scope authorizes only that glossary; migrate to an explicit scopes list", "api_key_id", key.ID, "scope", key.Scope)
+		}
 	}
 	for scope, name := range cfg.Glossaries {
 		if !filepath.IsAbs(name) {
@@ -307,6 +336,20 @@ func (c Config) Validate() error {
 			return errors.New("glossaries require valid scope names and nonempty paths")
 		}
 	}
+	validateScopes := func(scopes []string) error {
+		for _, scope := range scopes {
+			if !scopePattern.MatchString(scope) {
+				return fmt.Errorf("invalid glossary scope %q", scope)
+			}
+			if _, ok := c.Glossaries[scope]; !ok {
+				return fmt.Errorf("unconfigured glossary scope %q", scope)
+			}
+		}
+		return nil
+	}
+	if err := validateScopes(c.Debug.Scopes); err != nil {
+		return fmt.Errorf("debug.scopes: %w", err)
+	}
 	ids, hashes := map[string]bool{}, map[string]bool{}
 	for _, key := range c.APIKeys {
 		digest, err := hex.DecodeString(key.SHA256)
@@ -318,13 +361,14 @@ func (c Config) Validate() error {
 			return errors.New("API key IDs and hashes must be nonempty and unique")
 		}
 		ids[key.ID], hashes[hash] = true, true
-		if !scopePattern.MatchString(key.Scope) {
-			return fmt.Errorf("API key %q has an invalid scope", key.ID)
+		if key.Scope != "" && key.Scopes != nil {
+			return fmt.Errorf("API key %q cannot specify both scope and scopes", key.ID)
 		}
-		if key.Scope != "shared" {
-			if _, ok := c.Glossaries[key.Scope]; !ok {
-				return fmt.Errorf("API key %q references an unconfigured glossary scope", key.ID)
-			}
+		if key.Scope == "" && key.Scopes == nil {
+			return fmt.Errorf("API key %q requires explicit scopes (use scopes: [] for public SDE only)", key.ID)
+		}
+		if err := validateScopes(key.AssignedScopes()); err != nil {
+			return fmt.Errorf("API key %q: %w", key.ID, err)
 		}
 	}
 	if c.Database.URLEnv == "" || !envPattern.MatchString(c.Database.URLEnv) ||

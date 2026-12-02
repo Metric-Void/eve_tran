@@ -108,7 +108,7 @@ func migrate(ctx context.Context, conn *pgx.Conn) error {
 func (s *Store) Close()                         { s.pool.Close() }
 func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
 
-// Import materializes merged user/shared views. Generations are immutable:
+// Import materializes independent glossary scopes. Generations are immutable:
 // requests pin the revision before searching and never observe partial imports.
 func (s *Store) Import(ctx context.Context, snapshot *glossary.Snapshot, scopes []string) error {
 	tx, err := s.pool.Begin(ctx)
@@ -124,7 +124,7 @@ func (s *Store) Import(ctx context.Context, snapshot *glossary.Snapshot, scopes 
 		return err
 	}
 	seen := map[string]bool{}
-	for _, scope := range append([]string{"shared"}, scopes...) {
+	for _, scope := range scopes {
 		if seen[scope] {
 			continue
 		}

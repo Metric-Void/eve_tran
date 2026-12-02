@@ -28,9 +28,10 @@ import (
 type requestKey struct{}
 
 type requestState struct {
-	snapshot *appruntime.Snapshot
-	scope    string
-	id       string
+	snapshot      *appruntime.Snapshot
+	scopes        []string
+	authenticated bool
+	id            string
 }
 
 type httpError struct {
@@ -88,7 +89,7 @@ func New(store *appruntime.Store, logger *slog.Logger) (*gin.Engine, error) {
 		Options: openapi3filter.Options{
 			AuthenticationFunc: func(ctx context.Context, _ *openapi3filter.AuthenticationInput) error {
 				c := ginmiddleware.GetGinContext(ctx)
-				if c == nil || stateOf(c).scope == "" {
+				if c == nil || !stateOf(c).authenticated {
 					return errors.New("unauthenticated")
 				}
 				return nil
@@ -137,13 +138,14 @@ func authenticate(c *gin.Context) {
 		return
 	}
 	state := stateOf(c)
-	scope, ok := state.snapshot.Authenticate(parts[1])
+	scopes, ok := state.snapshot.Authenticate(parts[1])
 	if !ok {
 		c.Header("WWW-Authenticate", "Bearer")
 		writeError(c, 401, "unauthorized", "A valid bearer API key is required")
 		return
 	}
-	state.scope = scope
+	state.scopes = scopes
+	state.authenticated = true
 	failurelog.Secrets(c.Request.Context(), parts[1])
 	c.Next()
 }
@@ -244,13 +246,13 @@ func (h handlers) Translate(ctx context.Context, input api.TranslateRequestObjec
 		return nil, &httpError{400, "invalid_instructions", "instructions must contain at most 2000 characters and no NUL"}
 	}
 	state := stateOf(ctx)
-	state.snapshot.TraceRequest(ctx, state.scope)
+	state.snapshot.TraceRequest(ctx, state.scopes)
 	if state.snapshot.Translator == nil {
 		return nil, &httpError{503, "provider_unavailable", "Translation provider is disabled"}
 	}
 	result, err := state.snapshot.Translator.Translate(ctx, translation.Request{
 		Text: input.Body.Text, TargetLanguage: target, Instructions: instructions,
-		Retriever: state.snapshot.Searcher(state.scope),
+		Retriever: state.snapshot.Searcher(state.scopes...),
 	}, nil)
 	if err != nil {
 		debugtrace.Add(ctx, "translation.error", map[string]any{"error": "translation_or_retrieval_failed", "deadline_exceeded": errors.Is(err, context.DeadlineExceeded)})

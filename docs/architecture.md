@@ -18,8 +18,9 @@ Gin → body limits → authentication → OpenAPI validation
 Automatic retrieval runs before the first generation. Tools supplement it, using
 the same authorized dictionary engine. Names produce candidates, not blind text
 substitutions: “Raven” may be a ship or a bird, and “吉他” Jita or a guitar.
-After resolving a sense, prefer applicable scoped glossary values, shared
-glossary values, then official localization. Missing cells permit fallback.
+After resolving a sense, prefer applicable assigned-glossary values over official
+localization for that sense. No glossary has implicit priority or access; all
+cross-glossary alternatives retain their provenance and independent fields.
 Glossary `slang` is a language-agnostic/mixed-language lookup key; its context
 determines whether it should appear in the translation.
 
@@ -100,8 +101,10 @@ One schema-scoped advisory lock elects the synchronizer.
 CSV/configuration and SDE are authoritative; PostgreSQL is a rebuildable materialized
 store. Imports and activation are transactional; deletions affect new generations,
 not in-flight requests. Each request pins configuration, glossary, public SDE
-dictionary, and scoped private dictionary. Public indexes are shared, private
-indexes remain scope-isolated. Failed builds/reloads preserve the active snapshot.
+dictionary, and explicit glossary scope set. Public indexes are shared; immutable
+glossary unions are cached per distinct canonical authorized scope set.
+IDs are qualified by glossary during candidate deduplication and reranking.
+Failed builds/reloads preserve the active snapshot.
 Historical generations are retained; safe pruning remains hardening work.
 
 SDE synchronization makes no model calls. When enabled on an empty database,

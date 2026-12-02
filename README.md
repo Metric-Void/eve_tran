@@ -69,7 +69,7 @@ Add the resulting digest to `config.yaml`:
 api_keys:
   - id: local
     sha256: "<the SHA-256 digest>"
-    scope: shared
+    scopes: [shared]
 ```
 
 Clients send the original key; the server stores only its hash.
@@ -147,7 +147,9 @@ aliases. Context helps the model choose the right sense; matches are not blind
 text replacements. Internal IDs are generated automatically.
 
 Assign CSV paths under `glossaries` in configuration. Every client receives the
-shared glossary plus its authorized private scope.
+explicitly assigned glossary set; no dictionary (including one named `shared`)
+is included automatically. Cross-glossary duplicates remain independent candidates
+with provenance rather than overriding each other. See [scope configuration and migration](docs/glossaries.md#explicit-glossary-assignments).
 See [glossary format and scoping](docs/glossaries.md).
 
 After saving configuration or CSV changes:

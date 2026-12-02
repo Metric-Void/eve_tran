@@ -38,15 +38,58 @@ Single-line field values are required so each record stays on one physical line.
 UTF-8 BOM is accepted. Headers cannot repeat; unknown non-language columns fail
 validation. Errors identify the file, record, and column.
 
-Files are assigned to scopes in configuration. API keys select one user scope;
-`shared` is always included. Scope names never come from request bodies or tools.
-For advanced partial overrides, legacy CSVs can still supply explicit `id` values.
-Across scopes, a matching explicit user concept ID overrides only its nonempty language
-values; absent values fall back to shared values. Context and policy follow the
-user record; a blank user slang cell inherits shared slang. Do not reuse a concept
-ID for a different sense. With automatic IDs, identical records deduplicate
-across shared/user scopes; different records remain distinct authorized candidates
-rather than guessing that matching names are the same sense.
+## Explicit glossary assignments
+
+Files are assigned arbitrary scope names in configuration. Each client key lists
+exactly the glossaries it may use:
+
+```yaml
+glossaries:
+  common_eve: glossaries/eve.csv
+  common_slang: glossaries/slang.csv
+  alliance: glossaries/alliance.csv
+api_keys:
+  - id: alliance-translator
+    sha256: "<64 hexadecimal characters>"
+    scopes: [common_eve, common_slang, alliance]
+```
+
+No scope name is special. A glossary named `shared` is ordinary and is included
+only when explicitly assigned. Sharing means assigning the same dictionary to
+several keys. `scopes: []` authorizes public SDE grounding only, without any CSV
+glossaries. Unknown/invalid scope names fail configuration validation; repeated
+scopes are deduplicated. Scope names never come from request bodies or tools.
+
+Assignments form a **set**, not a priority list. Entries from different glossaries
+remain separate even if their names, generated IDs, explicit IDs, or entire row
+contents are identical. Missing language/slang cells do not inherit values from
+another glossary, and no scope overrides another. The model receives each
+candidate's `glossary` provenance, names, policy, and context. It resolves
+applicability from context rather than IDs or list order. Legacy explicit CSV IDs
+remain accepted for within-file storage identity; authors need not maintain them.
+
+Distinct glossary alternatives are retained beyond `candidates_per_mention`;
+that ordinary candidate-selection cap must not silently discard assigned
+glossaries. Their names/provenance are reserved before descriptions. The global
+`max_candidates` and `max_payload_runes` limits still apply; unavoidable losses
+set truncation warnings and omitted-candidate counts.
+
+### Migration
+
+Legacy `scope: name` remains accepted **as that one explicitly named glossary
+only**, with a migration warning. It no longer includes any other dictionary.
+Both `scope` and `scopes` on one key are rejected.
+
+To retain the previous access of `scope: alliance`, explicitly configure
+`scopes: [shared, alliance]` if both files should be authorized. The old ID-based
+override/field-inheritance behavior is intentionally removed: complete a row in
+one glossary when it needs additional language values. A new immutable database
+generation namespace prevents reuse of historical merged-scope projections;
+stored historical generations are not deleted.
+
+Environment-created debug keys likewise have no implicit glossary access.
+Set `debug.scopes: [common_eve, common_slang]` explicitly if those keys should
+use these glossaries. Existing configured keys retain their own assignments.
 
 Reload is transactional across all configured files. Changes, additions, and
 deletions become visible together; any invalid file retains the entire previous

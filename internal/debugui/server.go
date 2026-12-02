@@ -87,7 +87,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		key = fields[1]
 	}
 	snapshot := h.store.Current()
-	scope, ok := snapshot.Authenticate(key)
+	scopes, ok := snapshot.Authenticate(key)
 	if !ok {
 		h.formError(w, r, key, "Client API key not recognized. Enter the original key, not its SHA-256 digest. Authentication uses SHA-256 without HMAC. If you changed config.yaml, reload or restart the debug service.", http.StatusUnauthorized)
 		return
@@ -123,7 +123,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		debugtrace.Add(ctx, "api.response", map[string]any{"status": response.Code, "body": body})
 	}
 	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
-	state.Status = trace.Format(h.store.Current().DebugStatus(probe, scope))
+	state.Status = trace.Format(snapshot.DebugStatus(probe, scopes))
 	cancel()
 	state.DurationMS = time.Since(start).Milliseconds()
 	state.Events, state.Dropped = trace.Snapshot()

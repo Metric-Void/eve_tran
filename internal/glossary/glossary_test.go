@@ -41,19 +41,22 @@ func TestInvalidCSV(t *testing.T) {
 	}
 }
 
-func TestScopedFallbackAndCopies(t *testing.T) {
+func TestExplicitScopesAndCopies(t *testing.T) {
 	s := &Snapshot{scopes: map[string][]Term{
 		"shared": {{ID: "ship", Names: map[string]string{"en": "Raven", "zh": "乌鸦级"}}},
 		"alice":  {{ID: "ship", Names: map[string]string{"zh": "乌鸦"}, Context: "Alice's preference"}},
 		"bob":    {{ID: "private", Names: map[string]string{"en": "Secret"}}},
 	}}
-	alice := s.ForScope("alice")
-	if len(alice) != 1 || alice[0].Names["en"] != "Raven" || alice[0].Names["zh"] != "乌鸦" {
-		t.Fatalf("missing scoped fallback: %#v", alice)
+	alice := s.ForScopes([]string{"shared", "alice", "alice"})
+	if len(alice) != 2 || alice[0].Names["en"] != "" || alice[0].Names["zh"] != "乌鸦" || alice[1].Names["en"] != "Raven" || alice[0].Glossary != "alice" || alice[1].Glossary != "shared" {
+		t.Fatalf("cross-glossary duplicate was overwritten/merged: %#v", alice)
 	}
 	alice[0].Names["en"] = "mutated"
-	if s.ForScope("alice")[0].Names["en"] != "Raven" {
+	if s.ForScope("alice")[0].Names["en"] != "" {
 		t.Fatal("request mutated snapshot")
+	}
+	if len(s.ForScope("unknown")) != 0 || len(s.ForScopes(nil)) != 0 {
+		t.Fatal("implicit glossary access")
 	}
 	for _, term := range s.ForScope("alice") {
 		if term.ID == "private" {
