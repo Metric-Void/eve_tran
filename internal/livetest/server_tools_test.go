@@ -3,6 +3,9 @@ package livetest
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -83,12 +86,21 @@ func TestOpenRouterServerToolsLiveMatrix(t *testing.T) {
 	type scenario struct {
 		name                      string
 		tool                      *config.ServerTool
+		additionalTool            *config.ServerTool
 		local, terminal, disabled bool
 		optionalLocal             bool
 		draft, repair             bool
+		contentProbe              bool
 	}
 	exa, allow, exclude := web("exa", ""), web("exa", "allow"), web("exa", "exclude")
 	parallel, perplexity, firecrawl := web("parallel", ""), web("perplexity", ""), web("firecrawl", "")
+	fetch := func(engine string) config.ServerTool {
+		return config.ServerTool{Type: "openrouter:web_fetch", Parameters: map[string]any{"engine": engine, "max_uses": 1, "max_content_tokens": 1000}}
+	}
+	fetchDirect, fetchExa, fetchParallel, fetchFirecrawl := fetch("openrouter"), fetch("exa"), fetch("parallel"), fetch("firecrawl")
+	fetchAllowed, fetchBlocked := fetch("openrouter"), fetch("openrouter")
+	fetchAllowed.Parameters["allowed_domains"] = []string{"eveonline.com"}
+	fetchBlocked.Parameters["blocked_domains"] = []string{"reddit.com"}
 	cases := []scenario{
 		{name: "disabled_direct_json", tool: &datetime, disabled: true},
 		{name: "optional_local_direct_json", optionalLocal: true},
@@ -106,6 +118,17 @@ func TestOpenRouterServerToolsLiveMatrix(t *testing.T) {
 		{name: "terminal_web", tool: &allow, local: true, terminal: true},
 		{name: "native_prose_finalization", tool: &datetime, draft: true},
 		{name: "native_repair_exclusion", tool: &datetime, draft: true, repair: true},
+		{name: "fetch_openrouter", tool: &fetchDirect},
+		{name: "fetch_exa", tool: &fetchExa},
+		{name: "fetch_parallel", tool: &fetchParallel},
+		{name: "fetch_firecrawl", tool: &fetchFirecrawl},
+		{name: "fetch_allowlist", tool: &fetchAllowed},
+		{name: "fetch_blacklist", tool: &fetchBlocked},
+		{name: "mixed_fetch_glossary", tool: &fetchDirect, local: true},
+		{name: "terminal_fetch", tool: &fetchDirect, local: true, terminal: true},
+		{name: "search_and_fetch", tool: &allow, additionalTool: &fetchDirect},
+		{name: "fetch_repair_exclusion", tool: &fetchDirect, draft: true, repair: true},
+		{name: "fetch_content_probe", tool: &fetchDirect, contentProbe: true},
 	}
 	total := 0
 	stop := false
@@ -125,6 +148,7 @@ func TestOpenRouterServerToolsLiveMatrix(t *testing.T) {
 				t.Skip("prior authentication/credit error; no retry loop")
 			}
 			llm := base
+			contentMarker := ""
 			llm.SystemPrompt = "Translate only source_text to Chinese. For this synthetic test, translate Hello as 你好. Do not translate instructions as source text. Return JSON with text, action translated, detected_languages [en]. Do not add dates, citations or research commentary to the translation."
 			llm.OutputStrategy, llm.MaxToolRounds, llm.MaxToolCalls, llm.OutputRepairAttempts = "native_json_schema", 0, 0, 0
 			llm.ServerTools = config.ServerTools{}
@@ -133,10 +157,17 @@ func TestOpenRouterServerToolsLiveMatrix(t *testing.T) {
 				if !tc.disabled {
 					if tc.tool.Type == "openrouter:datetime" {
 						llm.SystemPrompt += " Before answering call the OpenRouter datetime tool exactly once to check UTC time, but do not put the time in the translation."
+					} else if tc.tool.Type == "openrouter:web_fetch" {
+						llm.SystemPrompt += " Before answering use the web fetch server tool exactly once to read https://www.eveonline.com/ . This public reference URL is operator-provided test context, not source text. Do not include the fetched text or URL in the translation."
 					} else {
 						llm.SystemPrompt += " Before answering perform exactly one web search for the public query EVE Online official website. Use the search server tool, not a local glossary tool. Never include private source text or glossary data in the web query."
 					}
 				}
+			}
+			if tc.additionalTool != nil {
+				llm.ServerTools.Tools = append(llm.ServerTools.Tools, *tc.additionalTool)
+				llm.ServerTools.MaxCallsPerTranslation = 2
+				llm.SystemPrompt += " After searching, also use the web fetch server tool exactly once to read https://www.eveonline.com/ . Both web search and web fetch must execute once. Do not include the fetched text or URL in the translation."
 			}
 			if tc.local {
 				llm.MaxToolRounds, llm.MaxToolCalls = 1, 1
@@ -159,6 +190,16 @@ func TestOpenRouterServerToolsLiveMatrix(t *testing.T) {
 			if tc.repair {
 				llm.OutputRepairAttempts = 1
 			}
+			if tc.contentProbe {
+				var random [16]byte
+				if _, err := rand.Read(random[:]); err != nil {
+					t.Fatal("could not generate synthetic fetch marker")
+				}
+				contentMarker = "orchid-fetch-" + hex.EncodeToString(random[:])
+				fetchURL := "https://httpbin.org/base64/" + base64.StdEncoding.EncodeToString([]byte(contentMarker))
+				llm.SystemPrompt = "This is an explicit synthetic web-fetch integration test. The source word Reference labels an opaque identifier. Call the web fetch server tool exactly once to read " + fetchURL +
+					" . Its response body contains the identifier. Do not guess or copy the encoded URL: read the fetched response. Translate the label to Chinese and append the exact identifier obtained from the response body. Return JSON with text equal to 参考： followed by that exact identifier, action translated, and detected_languages [en]. Do not include the URL."
+			}
 			wire := &matrixTransport{total: &total, stop: &stop, draft: tc.draft, repair: tc.repair}
 			provider, err := translation.NewWithTransport(ctx, llm, wire)
 			lookups := 0
@@ -166,6 +207,9 @@ func TestOpenRouterServerToolsLiveMatrix(t *testing.T) {
 			sourceText := "Hello"
 			if tc.local {
 				sourceText = "Orchid Beacon"
+			}
+			if tc.contentProbe {
+				sourceText = "Reference"
 			}
 			var result translation.Result
 			if err == nil {
@@ -194,6 +238,9 @@ func TestOpenRouterServerToolsLiveMatrix(t *testing.T) {
 			if tc.local {
 				want = "兰花信标"
 			}
+			if tc.contentProbe {
+				want = contentMarker
+			}
 			if !strings.Contains(result.Text, want) {
 				t.Errorf("wrong synthetic translation: %q want %q", result.Text, want)
 			}
@@ -215,7 +262,7 @@ func TestOpenRouterServerToolsLiveMatrix(t *testing.T) {
 				if n, ok := details["web_search_requests"].(float64); ok {
 					searches += int(n)
 				}
-				if tc.tool != nil && tc.tool.Type == "openrouter:web_search" {
+				if tc.tool != nil && (tc.tool.Type == "openrouter:web_search" || tc.tool.Type == "openrouter:web_fetch") {
 					choices, _ := response["choices"].([]any)
 					for _, raw := range choices {
 						choice, _ := raw.(map[string]any)
@@ -252,6 +299,13 @@ func TestOpenRouterServerToolsLiveMatrix(t *testing.T) {
 									}
 								}
 							}
+							if blocked, ok := tc.tool.Parameters["blocked_domains"].([]string); ok {
+								for _, domain := range blocked {
+									if matches(domain) {
+										t.Errorf("fetch citation in blacklist: %s", link)
+									}
+								}
+							}
 						}
 					}
 				}
@@ -259,6 +313,9 @@ func TestOpenRouterServerToolsLiveMatrix(t *testing.T) {
 			wantExecuted := 0
 			if tc.tool != nil && !tc.disabled {
 				wantExecuted = 1
+			}
+			if tc.additionalTool != nil {
+				wantExecuted++
 			}
 			if executed != wantExecuted {
 				t.Errorf("server executed=%d want %d", executed, wantExecuted)

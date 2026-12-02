@@ -30,6 +30,15 @@ func TestServerToolsConfiguration(t *testing.T) {
 		{"over_count", "openrouter", "tools: [{type: 'openrouter:web_search', parameters: {engine: perplexity, max_results: 21}}]", true},
 		{"bad_mode", "openrouter", "tools: [{type: 'openrouter:web_search', parameters: {engine: parallel, mode: deep}}]", true},
 		{"unknown_parameter", "openrouter", "tools: [{type: 'openrouter:datetime', parameters: {max_tool_calls: 100}}]", true},
+		{"fetch_default", "openrouter", "enabled: true\ntools: [{type: 'openrouter:web_fetch'}]", false},
+		{"fetch_filters", "openrouter", "tools: [{type: 'openrouter:web_fetch', parameters: {engine: exa, max_uses: 1, max_content_tokens: 1000, allowed_domains: [eveonline.com], blocked_domains: [bad.eveonline.com]}}]", false},
+		{"fetch_native", "openrouter", "tools: [{type: 'openrouter:web_fetch', parameters: {engine: native}}]", true},
+		{"fetch_auto", "openrouter", "tools: [{type: 'openrouter:web_fetch', parameters: {engine: auto}}]", true},
+		{"fetch_perplexity", "openrouter", "tools: [{type: 'openrouter:web_fetch', parameters: {engine: perplexity}}]", true},
+		{"fetch_wrong_blacklist", "openrouter", "tools: [{type: 'openrouter:web_fetch', parameters: {excluded_domains: [example.org]}}]", true},
+		{"fetch_bad_domains", "openrouter", "tools: [{type: 'openrouter:web_fetch', parameters: {blocked_domains: example.org}}]", true},
+		{"fetch_bad_tokens", "openrouter", "tools: [{type: 'openrouter:web_fetch', parameters: {max_content_tokens: 0}}]", true},
+		{"fetch_fractional_uses", "openrouter", "tools: [{type: 'openrouter:web_fetch', parameters: {max_uses: 1.5}}]", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var cfg ServerTools

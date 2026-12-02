@@ -96,6 +96,7 @@ combining native schema with callable tools.
 
 For mixed OpenRouter server tools plus local glossary lookup probes, see
 [server-tool verification](../../docs/server-tools.md#verification), including the
-16-case generic-routing matrix covering all supported engines, domain-filter
+generic-routing matrix covering all supported engines, domain-filter
 requests, direct answers, mixed tools, native finalization and repairs. All 16
-passed using the configured key/model without HTTP 429.
+passed using the configured key/model without HTTP 429. Eleven added fetch cases
+also passed, including all four fetch engines and a content-dependent marker test.

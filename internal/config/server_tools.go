@@ -52,6 +52,39 @@ func (s ServerTools) Validate(driver string) error {
 					return errors.New("invalid datetime timezone")
 				}
 			}
+		case "openrouter:web_fetch":
+			for _, key := range []string{"engine", "max_uses", "max_content_tokens", "allowed_domains", "blocked_domains"} {
+				allowed[key] = true
+			}
+			if value, ok := tool.Parameters["engine"]; ok {
+				engine, valid := value.(string)
+				if !valid || engine != "exa" && engine != "openrouter" && engine != "parallel" && engine != "firecrawl" {
+					return errors.New("web_fetch requires exa, openrouter, parallel or firecrawl; native/auto cannot enforce the server-tool budget reliably")
+				}
+			}
+			for _, key := range []string{"max_uses", "max_content_tokens"} {
+				if value, ok := tool.Parameters[key]; ok {
+					raw, _ := json.Marshal(value)
+					var n int
+					if json.Unmarshal(raw, &n) != nil || n < 1 {
+						return fmt.Errorf("web_fetch %s must be a positive integer", key)
+					}
+				}
+			}
+			for _, key := range []string{"allowed_domains", "blocked_domains"} {
+				if value, ok := tool.Parameters[key]; ok {
+					raw, _ := json.Marshal(value)
+					var domains []string
+					if json.Unmarshal(raw, &domains) != nil || domains == nil {
+						return fmt.Errorf("web_fetch %s must be a list of domains", key)
+					}
+					for _, domain := range domains {
+						if domain == "" {
+							return fmt.Errorf("web_fetch %s contains an empty domain", key)
+						}
+					}
+				}
+			}
 		case "openrouter:web_search":
 			for _, key := range []string{"engine", "mode", "max_results", "max_uses", "max_total_results", "search_context_size", "max_characters", "allowed_domains", "excluded_domains"} {
 				allowed[key] = true
@@ -110,7 +143,7 @@ func (s ServerTools) Validate(driver string) error {
 				}
 			}
 		default:
-			return fmt.Errorf("unsupported server tool %q; supported: openrouter:web_search, openrouter:datetime", tool.Type)
+			return fmt.Errorf("unsupported server tool %q; supported: openrouter:web_search, openrouter:web_fetch, openrouter:datetime", tool.Type)
 		}
 		for key := range tool.Parameters {
 			if !allowed[key] {

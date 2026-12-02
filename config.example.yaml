@@ -71,6 +71,12 @@ llm:
           # Omit both lists to allow all domains (subject to workspace policy).
           # allowed_domains: [eveonline.com, wiki.eveuniversity.org]
           # excluded_domains: [example.org]
+      - type: openrouter:web_fetch
+        parameters:
+          engine: openrouter
+          max_content_tokens: 4000
+          # allowed_domains: [eveonline.com, wiki.eveuniversity.org]
+          # blocked_domains: [example.org]
       # - type: openrouter:datetime
       #   parameters:
       #     timezone: UTC

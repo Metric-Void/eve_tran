@@ -85,6 +85,9 @@ func (t serverToolTransport) RoundTrip(request *http.Request) (*http.Response, e
 		if tool.Type == "openrouter:web_search" && parameters["engine"] == nil {
 			parameters["engine"] = "exa" // Never silently select provider-native execution.
 		}
+		if tool.Type == "openrouter:web_fetch" && parameters["engine"] == nil {
+			parameters["engine"] = "openrouter" // Server-orchestrated, no native-tool accounting gap.
+		}
 		data, err := json.Marshal(config.ServerTool{Type: tool.Type, Parameters: parameters})
 		if err != nil {
 			return nil, errors.New("could not encode configured server tool")

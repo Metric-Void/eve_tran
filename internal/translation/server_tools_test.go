@@ -250,3 +250,50 @@ func TestServerToolBudgetClampsEachRequestAndStopsAtExhaustion(t *testing.T) {
 		t.Fatalf("unexpected final budget: %+v", run)
 	}
 }
+
+func TestWebFetchWireDeclaration(t *testing.T) {
+	for _, engine := range []string{"", "openrouter", "exa", "parallel", "firecrawl"} {
+		t.Run("engine_"+engine, func(t *testing.T) {
+			parameters := map[string]any{"max_content_tokens": 1234, "max_uses": 2,
+				"allowed_domains": []string{"eveonline.com"}, "blocked_domains": []string{"bad.eveonline.com"}}
+			if engine != "" {
+				parameters["engine"] = engine
+			}
+			settings := config.ServerTools{Enabled: true, MaxCallsPerTranslation: 2,
+				Tools: []config.ServerTool{{Type: "openrouter:web_fetch", Parameters: parameters}}}
+			if err := settings.Validate("openrouter"); err != nil {
+				t.Fatal(err)
+			}
+			run := &serverToolRun{settings: settings}
+			transport := serverToolTransport{base: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				tools, _ := body["tools"].([]any)
+				if len(tools) != 1 {
+					t.Fatal("fetch declaration missing")
+				}
+				tool := tools[0].(map[string]any)
+				params := tool["parameters"].(map[string]any)
+				wantEngine := engine
+				if wantEngine == "" {
+					wantEngine = "openrouter"
+				}
+				if tool["type"] != "openrouter:web_fetch" || params["engine"] != wantEngine || params["max_content_tokens"] != float64(1234) ||
+					params["allowed_domains"] == nil || params["blocked_domains"] == nil || body["max_tool_calls"] != float64(2) {
+					t.Errorf("fetch serialization changed configuration: %v", body)
+				}
+				return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"usage":{}}`))}, nil
+			})}
+			ctx := context.WithValue(context.Background(), serverToolContextKey{}, serverToolTurn{run: run, enabled: true})
+			request, _ := http.NewRequestWithContext(ctx, "POST", "https://openrouter.ai/api/v1/chat/completions", strings.NewReader(`{}`))
+			response, err := transport.RoundTrip(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = response.Body.Close()
+			if engine == "" && parameters["engine"] != nil {
+				t.Error("default fetch engine mutated shared configuration")
+			}
+		})
+	}
+}

@@ -4,8 +4,8 @@ Server tools are executed by OpenRouter, not this application. They are optional
 reference tools alongside the private, locally executed `search_terms` lookup.
 Automatic SDE/glossary retrieval is unchanged.
 
-This initial implementation supports `openrouter:web_search` and
-`openrouter:datetime` on the OpenRouter **Chat Completions** driver. It does not
+This implementation supports `openrouter:web_search`, `openrouter:web_fetch`,
+and `openrouter:datetime` on the OpenRouter **Chat Completions** driver. It does not
 enable arbitrary remote tools, shell commands, files, or nested model agents.
 OpenRouter's feature is beta; errors are returned without model/provider fallback
 or automatic retries.
@@ -27,6 +27,10 @@ llm:
           allowed_domains:
             - eveonline.com
             - wiki.eveuniversity.org
+      - type: openrouter:web_fetch
+        parameters:
+          engine: openrouter
+          max_content_tokens: 4000
       - type: openrouter:datetime
         parameters:
           timezone: UTC
@@ -50,6 +54,10 @@ bounded supported subset, not a passthrough for every beta tool.
 * Exa supports both lists. Other supported engines require choosing one list.
 
 Workspace/account restrictions still apply; omitting filters does not bypass them.
+For **fetch**, use `blocked_domains` rather than `excluded_domains`. Fetch
+supports `allowed_domains` and `blocked_domains` together. Omit both to allow
+all domains, subject to workspace restrictions. Search filters and fetch filters
+are independent: a search allowlist does not automatically restrict fetched URLs.
 
 ### Supported parameters
 
@@ -57,8 +65,12 @@ Workspace/account restrictions still apply; omitting filters does not bypass the
 | --- | --- |
 | `openrouter:datetime` | `timezone`: IANA zone, default UTC |
 | `openrouter:web_search` | `engine`, `mode`, `max_results`, `max_uses`, `max_total_results`, `search_context_size`, `max_characters`, `allowed_domains`, `excluded_domains` |
+| `openrouter:web_fetch` | `engine`, `max_uses`, `max_content_tokens`, `allowed_domains`, `blocked_domains` |
 
 Search engines: `exa` (our default), `parallel`, `perplexity`, `firecrawl`.
+Fetch engines: `openrouter` (our default), `exa`, `parallel`, `firecrawl`.
+The OpenRouter fetch engine has no additional fetch fee according to upstream
+documentation; processing fetched content still incurs model-token charges.
 `auto` and `native` are deliberately rejected: provider-native tools do not
 reliably share OpenRouter's server-orchestrated step counters/limits.
 We must not promise a translation-wide step budget for an uncounted execution path.
@@ -69,10 +81,14 @@ Firecrawl is rejected upstream when ZDR is enforced.
 `low`, `medium`, or `high`. Exa modes: `instant`, `fast`, `auto`, `deep-lite`,
 `deep`, `deep-reasoning`. Parallel modes: `turbo`, `fast`, `basic`, `advanced`.
 Other engines do not accept a `mode` in this implementation.
+Fetch `max_uses` and `max_content_tokens` must be positive integers; no
+application-specific upper ceiling is imposed. The total server-step allowance
+is shared across search, fetch, and datetime—not a separate allowance per tool.
 
 Consult the current upstream documentation for engine behavior and pricing:
 [overview](https://openrouter.ai/docs/guides/features/server-tools),
 [web search](https://openrouter.ai/docs/guides/features/server-tools/web-search),
+[web fetch](https://openrouter.ai/docs/guides/features/server-tools/web-fetch),
 [datetime](https://openrouter.ai/docs/guides/features/server-tools/datetime).
 The public `GET /api/v1/tools` catalog lists upstream tools; appearing there
 does not automatically enable a tool in this application.
@@ -172,12 +188,17 @@ EVE_TRAN_TOOL_FORMAT_REPORT="$PWD/.cache/server-tools-generic-matrix.json" \
   go test -count=1 -timeout 13m -run '^TestOpenRouterServerToolsLiveMatrix$' -v ./internal/livetest
 ```
 
-Sixteen scenarios cover disabled tools, immediate valid direct JSON with
+Twenty-seven scenarios cover disabled tools, immediate valid direct JSON with
 optional local lookups, native output without tools, datetime alone, web search
 with all domains / an allowlist / a blacklist, all four supported search engines,
 mixed local/server tools under native and terminal output strategies, prose
 finalization, and repair exclusion. Test-specific prompts and budgets are
 synthetic; the configured model/key/sampling/reasoning are retained.
+Fetch cases cover all four fetch engines, both domain filters, native/terminal
+glossary integration, search plus fetch sharing one budget, and repair exclusion.
+An additional content-dependent fetch probe reads a fresh synthetic opaque marker
+from a public HTTP response and checks that the final answer contains that marker,
+rather than checking the execution counter alone.
 At most 48 HTTP generations total and four per case; no application retries.
 Authentication/credit failures stop the matrix; individual tool/provider failures
 are recorded without silently switching models.
@@ -219,3 +240,15 @@ After adding reference-annotation continuation, both mixed web/glossary paths
 (native finalization and terminal submission) were rechecked live and passed.
 Wire assertions confirmed that exposed search excerpts reached the next client
 turn without enabling server tools on finalization.
+
+All ten added fetch scenarios subsequently passed on the configured model/key
+with generic routing: OpenRouter, Exa, Parallel and Firecrawl engines; allowlist
+and blacklist requests; mixed fetch/glossary execution under native and terminal
+output; combined search/fetch execution; and fetch exclusion during repairs.
+No HTTP 429 occurred. Filter checks inspect returned citation URLs when exposed;
+an executed-step counter alone does not prove the backend fetched successfully.
+A separate content-dependent fetch probe also passed, recovering the fresh
+synthetic marker in the final answer with one reported fetch execution.
+The deployment configuration's model/key/reasoning settings were also checked
+with terminal fetch/glossary submission and combined search/fetch execution;
+both live controls passed using generic routing.
