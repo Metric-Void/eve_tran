@@ -79,7 +79,7 @@ func TestScopedRetrieverUsedForBothAutomaticAndToolPaths(t *testing.T) {
 	source := retrieval.SearchFunc(func(_ context.Context, _ string, _ int) ([]glossary.Term, error) {
 		searches++
 		return []glossary.Term{{
-			ID: "authorized", Slang: "开cyno", Names: map[string]string{"en": "cyno"},
+			ID: "authorized", Slang: glossary.Aliases{"开cyno"}, Names: map[string]string{"en": "cyno"},
 			Context: "Use only in informal activation commands",
 		}}, nil
 	})

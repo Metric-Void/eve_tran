@@ -59,13 +59,14 @@ func New(ctx context.Context, entries []Entry) (*Index, error) {
 		// Own maps: neither a caller nor a request can mutate the snapshot.
 		copyEntry := entry
 		copyEntry.Term.Names = map[string]string{}
+		copyEntry.Term.Slang = append(glossary.Aliases{}, entry.Term.Slang...)
 		for lang, name := range entry.Term.Names {
 			copyEntry.Term.Names[lang] = name
 		}
 		id := len(index.entries)
 		index.entries = append(index.entries, copyEntry)
 		seen := map[string]bool{}
-		for _, value := range append(values(entry.Term.Names), entry.Term.Slang) {
+		for _, value := range append(values(entry.Term.Names), entry.Term.Slang...) {
 			value = Normalize(strings.TrimSpace(value))
 			if value != "" && !seen[value] {
 				aliases[value] = append(aliases[value], id)

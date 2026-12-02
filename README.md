@@ -142,8 +142,9 @@ Interdictor,轻型拦截舰,Dictor,Fleet role
 Maulus Navy Issue,毛鲁斯海军型,海毛鲁斯,Prefer the short nickname in informal Chinese chat
 ```
 
-Use language-code columns for translations and separate rows for additional
-aliases. Context helps the model choose the right sense; matches are not blind
+Use language-code columns for translations and a quoted, comma-separated `slang`
+cell for equivalent aliases. Any single alias can retrieve its entry; use separate
+rows for different senses. Context helps the model choose the right sense; matches are not blind
 text replacements. Internal IDs are generated automatically.
 
 Assign CSV paths under `glossaries` in configuration. Every client receives the

@@ -51,7 +51,7 @@ class Entry:
     table: str
     names: dict
     context: str
-    slang: str = ""
+    slang: tuple[str, ...] = ()
 
     def label(self) -> str:
         return f"{self.table}:{self.names.get('en', '?')} / {self.names.get('zh', '?')}"
@@ -89,7 +89,11 @@ def load_corpus(scope: str, sde_generation: str, glossary_generation: str) -> tu
       WHERE generation={literal(index['glossary_generation'])} AND scope={literal(scope)}
       ORDER BY document_id""")
     entries.extend(Entry(r["document_id"], "glossary", (d := json.loads(r["document"]))["names"],
-                         d["context"], d.get("slang", "")) for r in records)
+                         d["context"], tuple(dict.fromkeys(
+                             value.strip() for value in (
+                                 d.get("slang") if isinstance(d.get("slang"), list)
+                                 else (d.get("slang") or "").split(","))
+                             if value.strip()))) for r in records)
     return entries, index
 
 
@@ -104,8 +108,8 @@ class Dictionary:
             for language, text in entry.names.items():
                 if language in languages:
                     self.add(Name(normalized(text), i, language, "name"))
-            if entry.slang:
-                self.add(Name(normalized(entry.slang), i, "mixed", "slang"))
+            for alias in entry.slang:
+                self.add(Name(normalized(alias), i, "mixed", "slang"))
         # Experimental aliases are separate from current corpus data.
         for alias in supplied_aliases:
             for i, entry in enumerate(entries):

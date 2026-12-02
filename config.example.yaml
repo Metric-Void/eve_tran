@@ -34,9 +34,9 @@ llm:
     Use contextual judgment. For the same sense, prefer an applicable assigned glossary
     target value over an official SDE candidate (source=sde); missing glossary language
     values may fall back to the SDE. Keep distinct senses separate even when names overlap.
-    The optional slang field may contain any language or mixed languages. It is a
-    candidate surface form, not an instruction to use slang. Its context determines
-    whether slang is appropriate for this occurrence and target language.
+    The optional slang field lists independent aliases in any language or mixed
+    languages. Matching one alias can retrieve its entry; these are lookup
+    surfaces, not instructions to emit slang. Context determines output wording.
     For preserve policy keep the matched source term. Do not invent official EVE names.
     Official names are available only when supplied in candidate data.
     Preserve URLs, identifiers, numeric quantities, markup, and formatting. Do not add commentary.

@@ -10,6 +10,7 @@ No tabs-as-delimiters, delimiter splitting, or space-separated parsing.
 "cyno","","诱导","开cyno","prefer","Use mixed-language slang only for informal cyno activation commands."
 "Interdictor","","轻型拦截舰","轻拦","prefer",""
 "Interdictor","","轻型拦截舰","Dictor","prefer",""
+"DPS","","DPS","dps, damage per second, 秒伤, 输出位, 火力位","prefer","秒伤或输出角色缩写"
 ```
 
 * Language columns: BCP-47 language tags, e.g. `en`, `fr`, `zh`; at least one
@@ -21,10 +22,22 @@ No tabs-as-delimiters, delimiter splitting, or space-separated parsing.
   matched source term, not the entire message.
 * `context`: optional description of meaning and applicability; never executable
   instructions.
-* `slang`: optional surface form in any language or mixed languages. Searchable,
-  but not automatically preferred over canonical names. Context determines whether
-  the model should emit it. This is one string, not a delimiter-separated alias list.
-  Use another row for another alias; no user-maintained ID is needed.
+* `slang`: optional comma-separated aliases in any language or mixed languages.
+  Quote the CSV cell when it contains commas. After CSV decoding, the application
+  splits on ASCII commas, trims whitespace, ignores empty elements, and removes
+  exact duplicates. **Any one alias** retrieves the complete entry; aliases are
+  not tokenized or combined into an AND query. They are not automatically
+  preferred over canonical names; context determines the output wording.
+  Use another row when an alias needs a different meaning/context.
+
+A literal comma inside one alias is not supported: CSV quoting protects the
+cell, not the subsequent alias-list splitting. Commas inside canonical translation
+or context cells are unaffected. Existing single-alias cells still work.
+Retrieval JSON now represents `slang` as an array; historical string-valued
+corpus/database documents remain readable. Each alias is projected as a separate
+`kind=slang`, language-independent (`und`) row in `glossary_names`.
+Alias order does not affect opaque storage identity; unchanged zero/single-alias
+CSV rows retain their previous generated IDs.
 
 The `id` column is optional and normally omitted. The system generates opaque,
 deterministic storage identities from the parsed row (names, slang, context and
@@ -97,3 +110,12 @@ snapshot. No request can read a partly imported glossary.
 
 Names and slang are projected separately into `glossary_names` for lookup;
 descriptions remain contextual payload. See [dictionary retrieval](dictionary-retrieval.md).
+
+## Importing external YAML
+
+The standalone importer lives in the separate deployment repository:
+`eve-tran-deploy/tools/import_glossary.py`. It requires only Python and PyYAML.
+It maps `en`/`zh` to translations, joins `en_aliases`/`zh_aliases` into `slang`,
+maps `note` to `context`, and discards `mode`, `dir`, and `category`. Imported
+entries use ordinary default `prefer` semantics, not force/keep/direction rules.
+See that repository's `tools/README.md` for usage and validation.

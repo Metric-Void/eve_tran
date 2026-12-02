@@ -90,7 +90,7 @@ func TestImportIsolationSlangAndVersions(t *testing.T) {
 		t.Fatalf("idempotent materialization: count=%d error=%v", count, err)
 	}
 	docs, err := store.searchDictionary(ctx, snapshot.Revision, "alice", "", "乌鸦舰", 10)
-	if err != nil || len(docs) != 1 || docs[0].Names["zh"] != "乌鸦舰" || docs[0].Slang != "" || docs[0].Names["en"] != "" {
+	if err != nil || len(docs) != 1 || docs[0].Names["zh"] != "乌鸦舰" || len(docs[0].Slang) != 0 || docs[0].Names["en"] != "" {
 		t.Fatalf("independent scope fields: %#v %v", docs, err)
 	}
 	docs, err = store.searchDictionaries(ctx, snapshot.Revision, []string{"shared", "alice"}, "", "Raven 乌鸦舰", 10)

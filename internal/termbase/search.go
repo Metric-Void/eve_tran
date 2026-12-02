@@ -226,6 +226,7 @@ func (e Engine) Lookup(ctx context.Context, query string) (Result, error) {
 			// Request-owned maps/context prevent mutating the immutable index.
 			copyEntry := entry
 			copyEntry.Term.Names = map[string]string{}
+			copyEntry.Term.Slang = append(glossary.Aliases{}, entry.Term.Slang...)
 			for lang, name := range entry.Term.Names {
 				copyEntry.Term.Names[lang] = name
 			}

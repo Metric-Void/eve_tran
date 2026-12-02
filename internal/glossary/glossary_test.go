@@ -91,14 +91,14 @@ func TestLoadRevisionAndDeletion(t *testing.T) {
 
 func TestSlangIsOptionalAndLanguageAgnostic(t *testing.T) {
 	terms, err := Parse(strings.NewReader("id,en,zh,slang,context\ncyno,cyno,诱导,开cyno,Use only in informal activation commands\n"))
-	if err != nil || terms[0].Slang != "开cyno" {
+	if err != nil || len(terms[0].Slang) != 1 || terms[0].Slang[0] != "开cyno" {
 		t.Fatalf("mixed-language slang was not preserved: %#v %v", terms, err)
 	}
 	if terms[0].Context == "" {
 		t.Fatal("slang must retain context for model judgment")
 	}
 	legacy, err := Parse(strings.NewReader("id,en\nship,Raven\n"))
-	if err != nil || legacy[0].Slang != "" {
+	if err != nil || len(legacy[0].Slang) != 0 {
 		t.Fatal("existing tables without slang must remain valid")
 	}
 }

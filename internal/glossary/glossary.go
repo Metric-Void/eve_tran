@@ -23,7 +23,7 @@ type Term struct {
 	EntityRef string            `json:"entity_ref"`
 	Policy    string            `json:"policy"`
 	Context   string            `json:"context"`
-	Slang     string            `json:"slang"`
+	Slang     Aliases           `json:"slang"`
 	Source    string            `json:"source,omitempty"`
 	Glossary  string            `json:"glossary,omitempty"`
 }
@@ -39,7 +39,7 @@ func Load(paths map[string]string) (*Snapshot, error) {
 	hash := sha256.New()
 	// Storage previously materialized implicit shared/override views. A new
 	// namespace prevents reusing those immutable generations after migration.
-	hash.Write([]byte("glossary-isolated-v2\n"))
+	hash.Write([]byte("glossary-isolated-aliases-v3\n"))
 	scopes := make([]string, 0, len(paths))
 	for scope := range paths {
 		scopes = append(scopes, scope)
@@ -150,7 +150,7 @@ func Parse(input io.Reader) ([]Term, error) {
 			case "context":
 				term.Context = value
 			case "slang":
-				term.Slang = value
+				term.Slang = SplitAliases(value)
 			}
 		}
 		if len(term.Names) == 0 {
@@ -179,7 +179,15 @@ func Parse(input io.Reader) ([]Term, error) {
 // distinct. IDs never override entries in another glossary.
 func automaticID(term Term) string {
 	term.ID = ""
-	data, _ := json.Marshal(term) // Term contains only strings and string maps.
+	aliases := append([]string{}, term.Slang...)
+	sort.Strings(aliases)
+	// Keep historical IDs for unchanged zero/single-alias rows. Canonicalize
+	// lists for identity so alias order/spacing cannot manufacture duplicates.
+	type plain Term
+	data, _ := json.Marshal(struct {
+		plain
+		Slang string `json:"slang"`
+	}{plain(term), strings.Join(aliases, ", ")})
 	sum := sha256.Sum256(append([]byte("glossary-auto-id-v1\x00"), data...))
 	return "auto-" + hex.EncodeToString(sum[:])
 }
@@ -214,6 +222,7 @@ func (s *Snapshot) ForScopes(scopes []string) []Term {
 				names[lang] = value
 			}
 			term.Names = names
+			term.Slang = append(Aliases{}, term.Slang...)
 			term.Glossary = scope
 			out = append(out, term)
 		}
