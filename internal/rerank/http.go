@@ -16,6 +16,7 @@ import (
 
 	"eve-tran/internal/config"
 	"eve-tran/internal/debugtrace"
+	"eve-tran/internal/failurelog"
 	"eve-tran/internal/glossary"
 )
 
@@ -25,7 +26,10 @@ type Client struct {
 	key      string
 }
 
-func (c *Client) TraceSecrets(ctx context.Context) { debugtrace.Secrets(ctx, c.key) }
+func (c *Client) TraceSecrets(ctx context.Context) {
+	debugtrace.Secrets(ctx, c.key)
+	failurelog.Secrets(ctx, c.key)
+}
 
 func New(cfg config.Rerank) (*Client, error) {
 	if !cfg.Enabled {
@@ -48,7 +52,7 @@ func New(cfg config.Rerank) (*Client, error) {
 }
 
 func (c *Client) Rerank(ctx context.Context, query string, docs []glossary.Term, topN int) ([]glossary.Term, error) {
-	debugtrace.Secrets(ctx, c.key)
+	c.TraceSecrets(ctx)
 	start := time.Now()
 	if len(docs) == 0 || topN <= 0 {
 		return []glossary.Term{}, nil
@@ -90,16 +94,20 @@ func (c *Client) Rerank(ctx context.Context, query string, docs []glossary.Term,
 	if c.key != "" {
 		request.Header.Set("Authorization", "Bearer "+c.key)
 	}
+	failurelog.BeginHTTP(ctx, "rerank")
 	response, err := c.client.Do(request)
 	if err != nil {
+		failurelog.NetworkError(ctx, "rerank", err)
 		// The HTTP client's error may include endpoint details; expose only a class.
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		return nil, errors.New("rerank request failed or timed out")
 	}
+	failurelog.ObserveResponse(ctx, "rerank", response)
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
+		failurelog.ReadErrorResponse(ctx, response)
 		return nil, errors.New("rerank endpoint rejected the request")
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, (1<<20)+1))
@@ -113,6 +121,9 @@ func (c *Client) Rerank(ctx context.Context, query string, docs []glossary.Term,
 		} `json:"results"`
 	}
 	if err := json.Unmarshal(data, &output); err != nil || len(output.Results) != len(docs) {
+		if failurelog.WantsModelOutput(ctx) {
+			failurelog.Set(ctx, "rerank_response", string(data))
+		}
 		return nil, errors.New("rerank endpoint returned invalid results")
 	}
 	seen := map[int]bool{}
@@ -122,6 +133,9 @@ func (c *Client) Rerank(ctx context.Context, query string, docs []glossary.Term,
 	for _, result := range output.Results {
 		if result.Index == nil || result.Score == nil || *result.Index < 0 || *result.Index >= len(docs) ||
 			seen[*result.Index] || math.IsInf(*result.Score, 0) || math.IsNaN(*result.Score) {
+			if failurelog.WantsModelOutput(ctx) {
+				failurelog.Set(ctx, "rerank_response", string(data))
+			}
 			return nil, errors.New("rerank endpoint returned invalid indices or scores")
 		}
 		seen[*result.Index] = true

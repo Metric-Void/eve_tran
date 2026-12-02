@@ -72,6 +72,8 @@ Guidance is request-local, including through tool rounds and repair attempts.
 It is never written into shared configuration or applied to later requests.
 Like source text, it is sent to the configured model and is visible in bounded,
 credential-redacted debug traces. Do not place credentials in prompts/guidance.
+Operators may also opt into prompt capture in [failure logs](logging.md).
+Provider response bodies can echo source text even without that option.
 
 ## Workbench
 

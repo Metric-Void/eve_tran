@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"eve-tran/internal/failurelog"
 	"eve-tran/internal/sde"
 	"eve-tran/internal/termbase"
 
@@ -23,15 +24,16 @@ import (
 )
 
 type Config struct {
-	Server     Server            `yaml:"server"`
-	APIKeys    []APIKey          `yaml:"api_keys"`
-	Glossaries map[string]string `yaml:"glossaries"`
-	LLM        LLM               `yaml:"llm"`
-	Database   Database          `yaml:"database"`
-	Rerank     Rerank            `yaml:"rerank"`
-	SDE        SDE               `yaml:"sde"`
-	Debug      Debug             `yaml:"debug"`
-	Retrieval  termbase.Options  `yaml:"retrieval"`
+	Server     Server             `yaml:"server"`
+	APIKeys    []APIKey           `yaml:"api_keys"`
+	Glossaries map[string]string  `yaml:"glossaries"`
+	LLM        LLM                `yaml:"llm"`
+	Database   Database           `yaml:"database"`
+	Rerank     Rerank             `yaml:"rerank"`
+	SDE        SDE                `yaml:"sde"`
+	Debug      Debug              `yaml:"debug"`
+	Retrieval  termbase.Options   `yaml:"retrieval"`
+	Logging    failurelog.Options `yaml:"logging"`
 }
 
 type Server struct {
@@ -179,6 +181,7 @@ func Defaults() Config {
 		Rerank:     Rerank{Timeout: 5 * time.Second},
 		Debug:      Debug{Address: "127.0.0.1:8081"},
 		Retrieval:  termbase.Defaults(),
+		Logging:    failurelog.Defaults(),
 		SDE: SDE{
 			ManifestURL: "https://sde.evetech.net/tranquility/latest/",
 			Tables:      sde.DefaultTables(), PollInterval: time.Hour,
@@ -269,6 +272,9 @@ func Load(path string) (Config, error) {
 }
 
 func (c Config) Validate() error {
+	if err := c.Logging.Validate(); err != nil {
+		return err
+	}
 	if err := c.Retrieval.Validate(); err != nil {
 		return err
 	}

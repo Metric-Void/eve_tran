@@ -119,7 +119,10 @@ are separate because historical backfills can exceed connection budgets.
 Client keys are SHA-256 digests of high-entropy tokens. Tools cannot select a
 tenant, run SQL, read files, or issue arbitrary network requests. Use ingress TLS
 and rate limiting; application budgets bound source size, model/tool calls, and
-retrieval work. Logs are metadata-only. Debug traces are request-local, bounded,
+retrieval work. Access logs are metadata-only; failed translations also produce
+bounded, credential-redacted diagnostic logs with provider errors/model output
+and optionally prompts. These logs require trusted access and retention controls.
+See [failure logging](logging.md). Debug traces remain request-local, bounded,
 credential-redacted, and absent from the normal API.
 
 Secrets stay outside source control. Host startup optionally loads adjacent

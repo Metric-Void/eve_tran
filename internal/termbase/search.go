@@ -8,6 +8,7 @@ import (
 	"unicode"
 
 	"eve-tran/internal/debugtrace"
+	"eve-tran/internal/failurelog"
 	"eve-tran/internal/glossary"
 )
 
@@ -244,10 +245,12 @@ func (e Engine) Lookup(ctx context.Context, query string) (Result, error) {
 			}
 			window := e.Options.RerankWindowRunes
 			contextQuery := "Mention: " + m.Text + "\nContext: " + string(text[max(0, m.Start-window):min(len(text), m.End+window)])
+			failurelog.Stage(ctx, "reranking")
 			ranked, err := e.Reranker.Rerank(ctx, contextQuery, docs, len(docs))
 			if err != nil {
 				return result, err
 			}
+			failurelog.Stage(ctx, "retrieval")
 			filtered := []Candidate{}
 			for _, doc := range ranked {
 				if c, ok := byID[doc.Source+"\x00"+doc.ID]; ok {

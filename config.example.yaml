@@ -2,6 +2,14 @@ server:
   address: "127.0.0.1:8080"
   max_body_bytes: 65536
 
+# Detailed records are emitted only for failed translations (502/504).
+# Bodies/output can contain private text; keep logs restricted.
+logging:
+  provider_error_body: true
+  model_output: true
+  prompts: false
+  max_field_bytes: 16384
+
 # SHA-256 hex digests of randomly generated client keys; never plaintext keys.
 # Add at least one key before invoking /v1/translate.
 api_keys: []

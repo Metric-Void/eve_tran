@@ -245,7 +245,7 @@ func TestHealthReadinessAndDocs(t *testing.T) {
 	}
 }
 
-func TestProviderErrorsAreRedacted(t *testing.T) {
+func TestProviderErrorDetailsAreLoggedButNotReturnedToClients(t *testing.T) {
 	for _, test := range []struct {
 		err    error
 		status int
@@ -257,8 +257,12 @@ func TestProviderErrorsAreRedacted(t *testing.T) {
 			return translation.Result{}, test.err
 		}))
 		result := send(handler, "POST", "/v1/translate", `{"text":"hello","target_language":"fr"}`, token, "application/json")
-		if result.Code != test.status || strings.Contains(result.Body.String()+logs.String(), "secret-not-for-clients") {
-			t.Fatalf("provider error leaked or wrong status: %d %s", result.Code, result.Body)
+		if result.Code != test.status || strings.Contains(result.Body.String(), "secret-not-for-clients") {
+			t.Fatalf("provider error leaked to API clients or wrong status: %d %s", result.Code, result.Body)
+		}
+		if !strings.Contains(logs.String(), "translation failed") ||
+			(test.status == 502 && !strings.Contains(logs.String(), "secret-not-for-clients")) {
+			t.Fatal("failure details were not included in trusted server logs")
 		}
 	}
 }

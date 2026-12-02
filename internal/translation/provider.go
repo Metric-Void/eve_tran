@@ -10,6 +10,7 @@ import (
 
 	"eve-tran/internal/config"
 	"eve-tran/internal/debugtrace"
+	"eve-tran/internal/failurelog"
 	"eve-tran/internal/glossary"
 	"eve-tran/internal/termbase"
 
@@ -199,7 +200,11 @@ type searchInput struct {
 func (e *Eino) Translate(ctx context.Context, request Request, terms []glossary.Term) (Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, e.settings.Timeout)
 	defer cancel()
-	debugtrace.Secrets(ctx, e.secrets...)
+	e.TraceSecrets(ctx)
+	failurelog.Stage(ctx, "input")
+	failurelog.Set(ctx, "driver", e.settings.Driver)
+	failurelog.Set(ctx, "model", e.settings.Model)
+	failurelog.Set(ctx, "output_strategy", e.OutputPlan().Strategy)
 	debugtrace.Add(ctx, "llm.configuration", e.DebugInfo())
 	target, err := Language(request.TargetLanguage)
 	if err != nil {
@@ -217,6 +222,7 @@ func (e *Eino) Translate(ctx context.Context, request Request, terms []glossary.
 	}
 	plan := e.OutputPlan()
 	strategy := plan.Strategy
+	failurelog.Stage(ctx, "retrieval")
 	source := request.Retriever
 	if source == nil {
 		entries := make([]termbase.Entry, 0, len(terms))
@@ -244,6 +250,7 @@ func (e *Eino) Translate(ctx context.Context, request Request, terms []glossary.
 	if err != nil {
 		return Result{}, fmt.Errorf("automatic terminology retrieval failed: %w", err)
 	}
+	failurelog.Stage(ctx, "tool_setup")
 	search, err := utils.InferTool("search_terms",
 		"Find candidate terminology senses in text from official translation data and the caller's authorized glossary.",
 		func(ctx context.Context, input *searchInput) (any, error) {
@@ -372,6 +379,11 @@ func (e *Eino) Translate(ctx context.Context, request Request, terms []glossary.
 			return Result{}, err
 		}
 		options := []model.Option{}
+		failurelog.Set(ctx, "generation_attempt", step+1)
+		failurelog.Set(ctx, "lookup_rounds", lookupRounds)
+		failurelog.Set(ctx, "tool_calls", calls)
+		failurelog.Set(ctx, "repair_attempts", repairs)
+		failurelog.Stage(ctx, "tool_setup")
 		if repairing || budgetReached(lookupRounds, e.settings.MaxToolRounds) || budgetReached(calls, e.settings.MaxToolCalls) {
 			if strategy == "terminal_tool" {
 				activeTools = []*schema.ToolInfo{final}
@@ -391,14 +403,27 @@ func (e *Eino) Translate(ctx context.Context, request Request, terms []glossary.
 			debugtrace.Add(ctx, "llm.request", map[string]any{"step": step + 1, "messages": e.diagnosticMessages(messages),
 				"tools": activeTools, "output_schema": outputSchema(), "forced_final_tool": len(options) > 0})
 		}
+		if failurelog.WantsPrompts(ctx) {
+			failurelog.Set(ctx, "prompts", e.diagnosticMessages(messages))
+		}
 		start := time.Now()
+		failurelog.Stage(ctx, "generation")
+		failurelog.Clear(ctx, "model_output", "finish_reason", "provider_usage")
 		response, err := cm.Generate(ctx, messages, options...)
+		failurelog.Set(ctx, "generation_duration_ms", time.Since(start).Milliseconds())
 		if err != nil {
 			debugtrace.Add(ctx, "llm.error", map[string]any{"error": "generation_failed", "duration_ms": time.Since(start).Milliseconds()})
 			return Result{}, err
 		}
 		if response == nil {
 			return Result{}, errors.New("provider returned no message")
+		}
+		if failurelog.WantsModelOutput(ctx) {
+			failurelog.Set(ctx, "model_output", e.diagnosticMessages([]*schema.Message{response}))
+		}
+		if response.ResponseMeta != nil {
+			failurelog.Set(ctx, "finish_reason", response.ResponseMeta.FinishReason)
+			failurelog.Set(ctx, "provider_usage", response.ResponseMeta.Usage)
 		}
 		if debugtrace.Enabled(ctx) {
 			event := map[string]any{"message": e.diagnosticMessages([]*schema.Message{response}), "duration_ms": time.Since(start).Milliseconds()}
@@ -416,6 +441,7 @@ func (e *Eino) Translate(ctx context.Context, request Request, terms []glossary.
 			}
 		}
 		if len(response.ToolCalls) == 0 {
+			failurelog.Stage(ctx, "validation")
 			var result Result
 			var err error
 			if strategy == "terminal_tool" {
@@ -435,6 +461,7 @@ func (e *Eino) Translate(ctx context.Context, request Request, terms []glossary.
 			}
 			continue
 		}
+		failurelog.Stage(ctx, "tool_validation")
 		if !plan.Tools || strategy == "prompt_json" {
 			return Result{}, errors.New("tool-less model returned an unexpected tool call")
 		}
@@ -447,6 +474,7 @@ func (e *Eino) Translate(ctx context.Context, request Request, terms []glossary.
 			}
 		}
 		if hasFinal {
+			failurelog.Stage(ctx, "validation")
 			var result Result
 			var err error
 			if len(response.ToolCalls) != 1 {
@@ -466,6 +494,7 @@ func (e *Eino) Translate(ctx context.Context, request Request, terms []glossary.
 			}
 			continue
 		}
+		failurelog.Stage(ctx, "tool_budget")
 		if repairing || budgetReached(lookupRounds, e.settings.MaxToolRounds) {
 			return Result{}, errors.New("provider exceeded tool budget")
 		}
@@ -476,8 +505,10 @@ func (e *Eino) Translate(ctx context.Context, request Request, terms []glossary.
 		messages = append(messages, response)
 		for _, call := range response.ToolCalls {
 			calls++
+			failurelog.Set(ctx, "tool_calls", calls)
 			debugtrace.Add(ctx, "tool.call", map[string]any{"id": call.ID, "name": call.Function.Name, "arguments": call.Function.Arguments})
 			start := time.Now()
+			failurelog.Stage(ctx, "tool_lookup")
 			output, err := search.InvokableRun(ctx, call.Function.Arguments)
 			debugtrace.Add(ctx, "tool.result", map[string]any{"id": call.ID, "result": output, "failed": err != nil, "duration_ms": time.Since(start).Milliseconds()})
 			if err != nil {

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"eve-tran/internal/debugtrace"
+	"eve-tran/internal/failurelog"
 
 	"github.com/cloudwego/eino-ext/components/model/claude"
 	"github.com/cloudwego/eino/schema"
@@ -22,7 +23,10 @@ func (e *Eino) DebugInfo() any {
 		"max_tool_calls": e.settings.MaxToolCalls, "output_repair_attempts": e.settings.OutputRepairAttempts}
 }
 
-func (e *Eino) TraceSecrets(ctx context.Context) { debugtrace.Secrets(ctx, e.secrets...) }
+func (e *Eino) TraceSecrets(ctx context.Context) {
+	debugtrace.Secrets(ctx, e.secrets...)
+	failurelog.Secrets(ctx, e.secrets...)
+}
 
 func (e *Eino) diagnosticMessages(messages []*schema.Message) []map[string]any {
 	out := make([]map[string]any, 0, len(messages))
@@ -60,14 +64,17 @@ func traceValidation(ctx context.Context, result Result, err error) {
 type diagnosticTransport struct{ base http.RoundTripper }
 
 func (t diagnosticTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	if !debugtrace.Enabled(request.Context()) {
-		return t.base.RoundTrip(request)
-	}
 	start := time.Now()
+	failurelog.BeginHTTP(request.Context(), "llm")
 	response, err := t.base.RoundTrip(request)
 	if err != nil {
+		failurelog.NetworkError(request.Context(), "llm", err)
 		debugtrace.Add(request.Context(), "provider.http", map[string]any{"error": "request_failed", "duration_ms": time.Since(start).Milliseconds()})
 		return response, err
+	}
+	failurelog.ObserveResponse(request.Context(), "llm", response)
+	if !debugtrace.Enabled(request.Context()) {
+		return response, nil
 	}
 	response.Body = &diagnosticBody{ReadCloser: response.Body, ctx: request.Context(), status: response.StatusCode, start: start}
 	return response, nil

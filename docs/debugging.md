@@ -76,6 +76,10 @@ Translation and opt-in per-mention reranking can incur charges when you press
 
 ## Per-request diagnostics
 
+Production also has [failure-only diagnostic logs](logging.md), correlated by
+request ID. These can include bounded raw provider responses and model output;
+prompts are opt-in. This does not require exposing the workbench.
+
 The **Translation guidance** field accepts the same optional `instructions`
 as the API: document type, audience, tone, or formality. Edit `llm.system_prompt`
 in YAML for operator-wide policy. See [prompt configuration](prompts.md).

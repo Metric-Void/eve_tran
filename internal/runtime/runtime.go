@@ -15,6 +15,7 @@ import (
 
 	"eve-tran/internal/config"
 	"eve-tran/internal/debugtrace"
+	"eve-tran/internal/failurelog"
 	"eve-tran/internal/glossary"
 	"eve-tran/internal/postgres"
 	"eve-tran/internal/rerank"
@@ -34,6 +35,7 @@ type credential struct {
 type Snapshot struct {
 	Server               config.Server
 	Debug                config.Debug
+	Logging              failurelog.Options
 	Glossary             *glossary.Snapshot
 	Translator           translation.Translator
 	keys                 []credential
@@ -100,6 +102,7 @@ func (s *Snapshot) DebugStatus(ctx context.Context, scope string) map[string]any
 		"awaiting_sde":     s.AwaitingSDE(),
 		"provider_enabled": s.Translator != nil}
 	status["retrieval"] = s.retrievalSettings
+	status["logging"] = s.Logging
 	status["dictionary_public_entries"] = s.publicDictionary.Len()
 	if s.database != nil {
 		status["database_ready"] = s.database.Ping(ctx) == nil
@@ -239,7 +242,7 @@ func (s *Store) Reload(ctx context.Context) error {
 			}
 		}
 	}
-	next := &Snapshot{Server: cfg.Server, Debug: cfg.Debug, Glossary: terms, Translator: provider}
+	next := &Snapshot{Server: cfg.Server, Debug: cfg.Debug, Logging: cfg.Logging, Glossary: terms, Translator: provider}
 	next.retrievalSettings = cfg.Retrieval
 	next.database = s.database
 	next.sdeClient, next.sdeState = client, sdeState

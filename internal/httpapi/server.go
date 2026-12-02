@@ -15,6 +15,7 @@ import (
 
 	"eve-tran/api"
 	"eve-tran/internal/debugtrace"
+	"eve-tran/internal/failurelog"
 	appruntime "eve-tran/internal/runtime"
 	"eve-tran/internal/translation"
 
@@ -40,7 +41,7 @@ type httpError struct {
 
 func (e *httpError) Error() string { return e.code }
 
-type handlers struct{}
+type handlers struct{ logger *slog.Logger }
 
 func New(store *appruntime.Store, logger *slog.Logger) (*gin.Engine, error) {
 	spec, err := api.GetSwagger()
@@ -57,7 +58,8 @@ func New(store *appruntime.Store, logger *slog.Logger) (*gin.Engine, error) {
 	}
 	engine.Use(func(c *gin.Context) {
 		state := &requestState{snapshot: store.Current(), id: uuid.NewString()}
-		c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), requestKey{}, state))
+		ctx := failurelog.New(c.Request.Context(), state.snapshot.Logging)
+		c.Request = c.Request.WithContext(context.WithValue(ctx, requestKey{}, state))
 		c.Header("X-Request-ID", state.id)
 		c.Header("X-Content-Type-Options", "nosniff")
 		start := time.Now()
@@ -68,7 +70,8 @@ func New(store *appruntime.Store, logger *slog.Logger) (*gin.Engine, error) {
 				writeError(c, 500, "internal_error", "Internal server error")
 			}
 			logger.Info("request", "request_id", state.id, "method", c.Request.Method,
-				"route", c.FullPath(), "status", c.Writer.Status(), "duration", time.Since(start))
+				"route", c.FullPath(), "status", c.Writer.Status(), "duration", time.Since(start),
+				"duration_ms", time.Since(start).Milliseconds())
 		}()
 		c.Next()
 	})
@@ -104,7 +107,7 @@ func New(store *appruntime.Store, logger *slog.Logger) (*gin.Engine, error) {
 		}
 		writeError(c, 500, "internal_error", "Internal server error")
 	}
-	strict := api.NewStrictHandlerWithOptions(handlers{}, nil, api.StrictGinServerOptions{
+	strict := api.NewStrictHandlerWithOptions(handlers{logger: logger}, nil, api.StrictGinServerOptions{
 		RequestErrorHandlerFunc: func(c *gin.Context, _ error) {
 			writeError(c, 400, "invalid_request", "Request could not be decoded")
 		},
@@ -141,6 +144,7 @@ func authenticate(c *gin.Context) {
 		return
 	}
 	state.scope = scope
+	failurelog.Secrets(c.Request.Context(), parts[1])
 	c.Next()
 }
 
@@ -224,7 +228,7 @@ func (handlers) Ready(ctx context.Context, _ api.ReadyRequestObject) (api.ReadyR
 	return api.Ready200JSONResponse{Status: stateOf(ctx).snapshot.GroundingMode()}, nil
 }
 
-func (handlers) Translate(ctx context.Context, input api.TranslateRequestObject) (api.TranslateResponseObject, error) {
+func (h handlers) Translate(ctx context.Context, input api.TranslateRequestObject) (api.TranslateResponseObject, error) {
 	if input.Body == nil {
 		return nil, &httpError{400, "invalid_request", "A request body is required"}
 	}
@@ -250,6 +254,13 @@ func (handlers) Translate(ctx context.Context, input api.TranslateRequestObject)
 	}, nil)
 	if err != nil {
 		debugtrace.Add(ctx, "translation.error", map[string]any{"error": "translation_or_retrieval_failed", "deadline_exceeded": errors.Is(err, context.DeadlineExceeded)})
+		status := http.StatusBadGateway
+		if errors.Is(err, context.DeadlineExceeded) {
+			status = http.StatusGatewayTimeout
+		}
+		attrs := []any{"request_id", state.id, "status", status}
+		attrs = append(attrs, failurelog.Fields(ctx, err)...)
+		h.logger.ErrorContext(ctx, "translation failed", attrs...)
 		if errors.Is(err, context.DeadlineExceeded) {
 			return nil, &httpError{504, "provider_timeout", "Translation exceeded its deadline"}
 		}

@@ -203,6 +203,7 @@ See [image tags and artifact usage](docs/deployment.md#github-actions).
 - [System prompt and request guidance](docs/prompts.md)
 - [Dictionary matching and limits](docs/dictionary-retrieval.md)
 - [Debugging and provider settings](docs/debugging.md)
+- [Diagnosing 502s and failure logging](docs/logging.md)
 - [Deployment and live tests](docs/deployment.md)
 - [Architecture](docs/architecture.md)
 - [Structured output](docs/structured-output.md)

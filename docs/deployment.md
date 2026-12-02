@@ -161,6 +161,8 @@ credential variables. Restart after environment changes.
 `config.yaml`, `.env`, private CSVs, and secret files are excluded from image
 builds and must not be printed or committed.
 See [structured output](structured-output.md) for capabilities/output controls.
+See [failure logging](logging.md) for request-correlated upstream responses,
+validation errors, model output, and optional prompts in trusted server logs.
 
 If startup reports an empty credential, check the **exact** variable named by
 `llm.api_key_env` (or `rerank.api_key_env`) in the running app container's runtime
