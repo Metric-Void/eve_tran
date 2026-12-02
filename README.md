@@ -78,6 +78,11 @@ Translation behavior lives in `llm.system_prompt` in `config.yaml`. The example
 includes the full EVE terminology and language policy; edit it to suit your use.
 An enabled provider requires a nonempty prompt.
 
+Token/tool/repair budgets accept `-1` to remove the application limit. Tool
+budgets of `0` disable lookups; repair attempts of `0` disable repairs.
+The request timeout and provider limits still apply.
+See [budget semantics](docs/structured-output.md#token-tool-and-repair-limits).
+
 ### 3. Start and translate
 
 ```sh

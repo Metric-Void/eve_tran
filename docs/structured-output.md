@@ -75,13 +75,41 @@ Every result is validated locally, including required fields, actions, language
 tags, and original-string preservation. Lookup authorization and budgets still
 apply. At the lookup budget boundary, only final output is allowed.
 
-`output_repair_attempts` defaults to **0** to avoid unexpected cost; valid values
-are 0–2. If enabled, malformed/missing output or multiple final submissions receive
-bounded correction feedback. Repair requests cannot perform additional lookups.
+`output_repair_attempts` defaults to **0** to avoid unexpected cost. Any positive
+count is accepted; `-1` removes the attempt limit. If enabled, malformed/missing
+output or multiple final submissions receive correction feedback.
+Repair requests cannot perform additional lookups.
 Both strategies use the same validation. Unknown tools, truncated generation, and
 provider/network failures are not silently retried as schema repairs.
 
-Total model generations are bounded by:
+## Token, tool, and repair limits
+
+| Setting | `-1` | `0` | Positive values |
+| --- | --- | --- | --- |
+| `max_output_tokens` | Omit the application token cap | Invalid | Forward the requested ceiling |
+| `max_tool_rounds` | Unlimited lookup rounds | Disable lookups | Maximum lookup rounds |
+| `max_tool_calls` | Unlimited lookup calls | Disable lookups | Maximum lookup calls |
+| `output_repair_attempts` | Unlimited repair attempts | Disable repairs | Maximum repair attempts |
+
+There are no application upper caps or minimum positive token counts. Values
+below `-1` are rejected with a setting-specific error. The two tool budgets are
+independent: a finite budget still applies when the other is unlimited. Automatic
+upfront dictionary matching continues even if tool calls are disabled.
+`submit_translation` is an output-format submission, not a terminology lookup,
+and remains available in terminal-tool mode when lookups are disabled.
+
+`max_output_tokens: -1` omits `max_tokens` / `max_completion_tokens`, letting the
+endpoint apply its own default. It does not lift provider/model limits. Native
+Anthropic requires `max_tokens` and rejects omission, so configure a positive
+value for that endpoint. No model-specific maximum is guessed or silently
+substituted. A finite reasoning token budget must remain below a finite output
+ceiling; with output `-1`, only the provider enforces that relationship.
+
+Every request still has `llm.timeout` and respects cancellation. Unlimited loops
+can incur repeated provider charges until that deadline; this is not a monetary
+spending cap. HTTP/provider errors are not automatically retried.
+
+When the round and repair budgets are both finite, total generations are at most:
 
 ```text
 1 + max_tool_rounds + output_repair_attempts

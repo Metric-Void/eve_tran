@@ -79,12 +79,22 @@ func NewWithTransport(ctx context.Context, cfg config.LLM, transport http.RoundT
 	if cfg.TopK != nil {
 		extraFields["top_k"] = *cfg.TopK
 	}
+	var tokenLimit *int
+	if cfg.MaxOutputTokens > 0 {
+		tokenLimit = &cfg.MaxOutputTokens
+	}
+	var generationTransport http.RoundTripper = diagnosticTransport{base: transport}
+	if cfg.MaxOutputTokens == -1 && cfg.Driver == "anthropic" {
+		// This adapter requires a numeric config field even for compatible
+		// endpoints that allow omission. Do not send 0/-1 as a provider limit.
+		generationTransport = omitTokenLimitTransport{base: generationTransport}
+	}
 	client := &http.Client{
 		Timeout: cfg.Timeout,
 		// Never forward provider secrets or custom headers to a redirect target.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		Transport: headerTransport{
-			base: diagnosticTransport{base: transport}, headers: cfg.Headers,
+			base: generationTransport, headers: cfg.Headers,
 		},
 	}
 	format := outputSchema()
@@ -94,7 +104,7 @@ func NewWithTransport(ctx context.Context, cfg config.LLM, transport http.RoundT
 	case "openai":
 		options := &openai.ChatModelConfig{
 			APIKey: key, BaseURL: cfg.BaseURL, Model: cfg.Model,
-			HTTPClient: client, MaxCompletionTokens: &cfg.MaxOutputTokens,
+			HTTPClient: client, MaxCompletionTokens: tokenLimit,
 			ExtraFields: extraFields,
 		}
 		if native {
@@ -121,7 +131,7 @@ func NewWithTransport(ctx context.Context, cfg config.LLM, transport http.RoundT
 		extra["provider"] = routing
 		options := &openrouter.Config{
 			APIKey: key, BaseURL: cfg.BaseURL, Model: cfg.Model,
-			HTTPClient: client, MaxCompletionTokens: &cfg.MaxOutputTokens,
+			HTTPClient: client, MaxCompletionTokens: tokenLimit,
 			ExtraFields: extra,
 		}
 		if native {
@@ -134,8 +144,12 @@ func NewWithTransport(ctx context.Context, cfg config.LLM, transport http.RoundT
 		}
 		cm, err = openrouter.NewChatModel(ctx, options)
 	case "anthropic":
+		maxTokens := cfg.MaxOutputTokens
+		if maxTokens == -1 {
+			maxTokens = 0 // Stripped at the transport boundary, never sent.
+		}
 		options := &claude.Config{
-			Model: cfg.Model, MaxTokens: cfg.MaxOutputTokens,
+			Model: cfg.Model, MaxTokens: maxTokens,
 			HTTPClient: client, RequestTimeout: cfg.Timeout,
 			AdditionalRequestFields: extraFields,
 		}
@@ -251,7 +265,8 @@ func (e *Eino) Translate(ctx context.Context, request Request, terms []glossary.
 		return Result{}, err
 	}
 	tools := []*schema.ToolInfo{}
-	if plan.Tools && e.settings.MaxToolRounds > 0 && e.settings.MaxToolCalls > 0 {
+	lookupEnabled := plan.Tools && e.settings.MaxToolRounds != 0 && e.settings.MaxToolCalls != 0
+	if lookupEnabled {
 		tools = append(tools, info)
 	}
 	tag, _ := language.Parse(target) // Canonical, validated control data, not source prose.
@@ -279,7 +294,7 @@ func (e *Eino) Translate(ctx context.Context, request Request, terms []glossary.
 		tools = append(tools, final)
 		prompt += "\nYou MUST finish by calling submit_translation, never with a prose answer."
 	}
-	if plan.Tools && e.settings.MaxToolRounds > 0 && e.settings.MaxToolCalls > 0 {
+	if lookupEnabled {
 		prompt += "\nUse search_terms for additional candidate terminology when useful."
 	} else {
 		prompt += "\nNo lookup tools are available. Use the supplied candidate data and contextual judgment."
@@ -323,7 +338,7 @@ func (e *Eino) Translate(ctx context.Context, request Request, terms []glossary.
 	calls, lookupRounds, repairs := 0, 0, 0
 	repairing := false
 	repair := func(response *schema.Message) bool {
-		if repairs >= e.settings.OutputRepairAttempts {
+		if budgetReached(repairs, e.settings.OutputRepairAttempts) {
 			return false
 		}
 		messages = append(messages, response)
@@ -350,10 +365,14 @@ func (e *Eino) Translate(ctx context.Context, request Request, terms []glossary.
 		repairing = true
 		return true
 	}
-	maxSteps := 1 + e.settings.MaxToolRounds + e.settings.OutputRepairAttempts
-	for step := 0; step < maxSteps; step++ {
+	// No summed step cap: independent finite/unlimited budgets must compose
+	// without overflow or turning -1 into a negative number of steps.
+	for step := 0; ; step++ {
+		if err := ctx.Err(); err != nil {
+			return Result{}, err
+		}
 		options := []model.Option{}
-		if repairing || lookupRounds >= e.settings.MaxToolRounds || calls >= e.settings.MaxToolCalls {
+		if repairing || budgetReached(lookupRounds, e.settings.MaxToolRounds) || budgetReached(calls, e.settings.MaxToolCalls) {
 			if strategy == "terminal_tool" {
 				activeTools = []*schema.ToolInfo{final}
 				cm, err = bind(activeTools)
@@ -447,16 +466,16 @@ func (e *Eino) Translate(ctx context.Context, request Request, terms []glossary.
 			}
 			continue
 		}
-		if repairing || lookupRounds >= e.settings.MaxToolRounds {
+		if repairing || budgetReached(lookupRounds, e.settings.MaxToolRounds) {
+			return Result{}, errors.New("provider exceeded tool budget")
+		}
+		if e.settings.MaxToolCalls >= 0 && len(response.ToolCalls) > e.settings.MaxToolCalls-calls {
 			return Result{}, errors.New("provider exceeded tool budget")
 		}
 		lookupRounds++
 		messages = append(messages, response)
 		for _, call := range response.ToolCalls {
 			calls++
-			if calls > e.settings.MaxToolCalls {
-				return Result{}, errors.New("provider exceeded tool budget")
-			}
 			debugtrace.Add(ctx, "tool.call", map[string]any{"id": call.ID, "name": call.Function.Name, "arguments": call.Function.Arguments})
 			start := time.Now()
 			output, err := search.InvokableRun(ctx, call.Function.Arguments)
@@ -469,7 +488,6 @@ func (e *Eino) Translate(ctx context.Context, request Request, terms []glossary.
 			})
 		}
 	}
-	return Result{}, errors.New("provider exhausted tool rounds")
 }
 
 func outputSchema() *jsonschema.Schema {

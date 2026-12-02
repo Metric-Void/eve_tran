@@ -182,7 +182,9 @@ func TestConfiguredOpenRouter(t *testing.T) {
 			*name = filepath.Join(filepath.Dir(path), *name)
 		}
 	}
-	cfg.LLM.MaxOutputTokens = min(cfg.LLM.MaxOutputTokens, 512)
+	if cfg.LLM.MaxOutputTokens == -1 || cfg.LLM.MaxOutputTokens > 512 {
+		cfg.LLM.MaxOutputTokens = 512
+	}
 	cfg.LLM.MaxToolRounds, cfg.LLM.MaxToolCalls = 0, 0
 	cfg.LLM.OutputRepairAttempts = 0
 	cfg.Rerank.Enabled = false // Never spend on a second provider during chat smoke.

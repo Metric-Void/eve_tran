@@ -173,7 +173,7 @@ llm:
 ```
 
 This maps to `thinking.type: enabled` / `thinking.budget_tokens`. A budget must be
-at least 1024 and below `max_output_tokens`; use `enabled: false` to send disabled
+at least 1024 and below a finite `max_output_tokens`; use `enabled: false` to send disabled
 thinking. This first version supports budget-based Anthropic thinking, not
 adaptive effort controls. It avoids forcing a named tool while thinking is
 enabled, as Anthropic forbids that combination.
@@ -181,7 +181,7 @@ enabled, as Anthropic forbids that combination.
 Effort values are `none`, `minimal`, `low`, `medium`, `high`, `xhigh`; actual support
 depends on the selected model/route. Unsupported provider settings fail explicitly
 rather than silently disabling reasoning. Budgets must be below the total
-`max_output_tokens` and leave room for the final answer. Thinking can increase
+`max_output_tokens` when a finite cap is configured, and leave room for the final answer. Thinking can increase
 latency/cost and consume completion tokens; adjust the request timeout deliberately.
 
 `include_in_trace: true` displays **only reasoning content returned by the

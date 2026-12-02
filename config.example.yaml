@@ -44,7 +44,10 @@ llm:
   model: ""
   auth_mode: api_key
   timeout: 45s
+  # -1 omits the token cap; otherwise any positive value is passed to the provider.
+  # Native Anthropic requires a positive cap. Provider/model limits still apply.
   max_output_tokens: 4096
+  # -1 = unlimited within timeout; 0 disables terminology tool calling.
   max_tool_rounds: 3
   max_tool_calls: 6
   # Output strategy is automatic: native schema, then final tool, then locally
@@ -54,6 +57,7 @@ llm:
   # capabilities:
   #   native_json_schema: true
   #   tool_calling: false
+  # 0 disables repairs; -1 = unlimited within timeout; any positive count is valid.
   # Repairs are opt-in: each attempt can incur another model request.
   output_repair_attempts: 0
   # Optional sampling controls; omit to keep the provider/model defaults.

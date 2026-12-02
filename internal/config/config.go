@@ -87,7 +87,7 @@ func (r Reasoning) Configured() bool {
 }
 
 func (r Reasoning) Validate(driver string, maxOutput int) error {
-	if r.BudgetTokens < 0 || r.BudgetTokens >= maxOutput && r.BudgetTokens != 0 {
+	if r.BudgetTokens < 0 || maxOutput > 0 && r.BudgetTokens >= maxOutput && r.BudgetTokens != 0 {
 		return errors.New("reasoning budget_tokens must be positive and smaller than max_output_tokens")
 	}
 	switch r.Effort {
@@ -369,11 +369,17 @@ func (c LLM) Validate() error {
 	if c.Timeout <= 0 || c.Timeout > 5*time.Minute {
 		return errors.New("llm.timeout must be positive and at most 5m")
 	}
-	if c.MaxOutputTokens < 128 || c.MaxOutputTokens > 32768 ||
-		c.MaxToolRounds < 0 || c.MaxToolRounds > 8 ||
-		c.MaxToolCalls < 0 || c.MaxToolCalls > 32 ||
-		c.OutputRepairAttempts < 0 || c.OutputRepairAttempts > 2 {
-		return errors.New("invalid LLM token or tool budget")
+	if c.MaxOutputTokens != -1 && c.MaxOutputTokens <= 0 {
+		return errors.New("llm.max_output_tokens must be -1 (provider default) or positive")
+	}
+	if c.MaxToolRounds < -1 {
+		return errors.New("llm.max_tool_rounds must be -1 (unlimited), 0 (disabled), or positive")
+	}
+	if c.MaxToolCalls < -1 {
+		return errors.New("llm.max_tool_calls must be -1 (unlimited), 0 (disabled), or positive")
+	}
+	if c.OutputRepairAttempts < -1 {
+		return errors.New("llm.output_repair_attempts must be -1 (unlimited), 0 (disabled), or positive")
 	}
 	if c.AuthMode != "api_key" && !(c.Driver == "anthropic" && c.AuthMode == "bearer") {
 		return errors.New("llm.auth_mode must be api_key, or bearer for anthropic")
