@@ -1,5 +1,10 @@
 # Automatic structured output and tool-less models
 
+**Known route-specific limitation:** independent support for native schema and
+tools does not guarantee support for using both in the same request. Direct tests
+on DeepSeek/Sail Research reproduced suppressed tool calls with native schema.
+See [the controlled compatibility investigation](tool-format-findings.md).
+
 Normally omit `llm.output_strategy`. It defaults to `auto`, preferring:
 
 1. `native_json_schema` when available.

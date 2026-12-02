@@ -1,0 +1,158 @@
+package livetest
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"eve-tran/internal/config"
+	"eve-tran/internal/glossary"
+	"eve-tran/internal/retrieval"
+	"eve-tran/internal/translation"
+
+	"github.com/joho/godotenv"
+	"gopkg.in/yaml.v3"
+)
+
+// Explicitly opt-in: at most two HTTP generation requests to the selected model
+// and route. No private glossary, database writes, repairs, or alternative models.
+func TestTerminalToolRouteLiveProbe(t *testing.T) {
+	path := os.Getenv("EVE_TRAN_TOOL_FORMAT_LIVE_CONFIG")
+	route := os.Getenv("EVE_TRAN_TOOL_FORMAT_PROVIDER")
+	modelName := os.Getenv("EVE_TRAN_TOOL_FORMAT_MODEL")
+	if path == "" || route == "" || modelName == "" {
+		t.Skip("set tool-format live config, model and provider explicitly")
+	}
+	if envPath := os.Getenv("EVE_TRAN_TOOL_FORMAT_ENV_FILE"); envPath != "" {
+		if err := godotenv.Load(envPath); err != nil {
+			t.Fatal("could not load selected provider environment")
+		}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal("could not read live configuration")
+	}
+	cfg := config.Defaults()
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
+		t.Fatal("could not decode live configuration")
+	}
+	llm := cfg.LLM
+	if llm.Driver != "openrouter" || strings.TrimRight(llm.BaseURL, "/") != "https://openrouter.ai/api/v1" {
+		t.Fatal("probe requires the official OpenRouter endpoint")
+	}
+	if llm.APIKeyFile != "" && !filepath.IsAbs(llm.APIKeyFile) {
+		llm.APIKeyFile = filepath.Join(filepath.Dir(path), llm.APIKeyFile)
+	}
+	llm.Enabled, llm.Model, llm.OutputStrategy = true, modelName, "terminal_tool"
+	llm.SystemPrompt = "Translate the Chinese source to English. Before final submission you MUST call search_terms with query probe-orchid. The exact English translation is only in that tool's result; do not guess. Then call submit_translation with text set to that exact English name, action translated, and detected_languages [zh]."
+	llm.MaxOutputTokens, llm.MaxToolRounds, llm.MaxToolCalls, llm.OutputRepairAttempts = 2048, 1, 1, 0
+	llm.Timeout = 60 * time.Second
+	llm.Temperature, llm.TopP, llm.TopK = nil, nil, nil
+	enabled := true
+	llm.Reasoning = config.Reasoning{Enabled: &enabled, Effort: "low"}
+	llm.ExtraBody = map[string]any{"provider": map[string]any{"only": []string{route}, "allow_fallbacks": false}}
+	budget := &toolFormatBudget{}
+	ctx, cancel := context.WithTimeout(context.Background(), 65*time.Second)
+	defer cancel()
+	provider, err := translation.NewWithTransport(ctx, llm, budget)
+	if err != nil {
+		t.Fatal("could not prepare selected live provider")
+	}
+	lookups := 0
+	source := retrieval.SearchFunc(func(_ context.Context, query string, _ int) ([]glossary.Term, error) {
+		if query != "probe-orchid" {
+			return []glossary.Term{}, nil // Upfront retrieval must not reveal the answer.
+		}
+		lookups++
+		return []glossary.Term{{ID: "synthetic", Names: map[string]string{"zh": "风铃", "en": "Silver Orchard"}}}, nil
+	})
+	result, err := provider.Translate(ctx, translation.Request{
+		Text: "请翻译暗号风铃，用工具获取英文。", TargetLanguage: "en", Retriever: source,
+	}, nil)
+	secret, _ := config.Secret(llm.APIKeyEnv, llm.APIKeyFile, true)
+	report := map[string]any{"model": modelName, "provider": route, "requests": budget.records,
+		"lookup_calls": lookups, "result": result}
+	if err != nil {
+		report["error"] = err.Error()
+	}
+	if reportPath := os.Getenv("EVE_TRAN_TOOL_FORMAT_REPORT"); reportPath != "" {
+		data, _ := json.MarshalIndent(report, "", "  ")
+		if secret != "" {
+			data = bytes.ReplaceAll(data, []byte(secret), []byte("[REDACTED]"))
+		}
+		if writeErr := os.WriteFile(reportPath, data, 0600); writeErr != nil {
+			t.Fatal("could not save selected private probe report")
+		}
+	}
+	if err != nil {
+		message := err.Error()
+		if secret != "" {
+			message = strings.ReplaceAll(message, secret, "[REDACTED]")
+		}
+		t.Fatalf("bounded terminal-tool probe failed: requests=%d lookups=%d error=%s", budget.calls, lookups, message)
+	}
+	if result.Text != "Silver Orchard" || lookups != 1 || budget.calls != 2 {
+		t.Fatalf("unexpected tool round trip: text=%q lookups=%d requests=%d", result.Text, lookups, budget.calls)
+	}
+	t.Logf("model=%s provider=%s requests=%d lookup_calls=%d final=%q native_schema_sent=%t",
+		modelName, route, budget.calls, lookups, result.Text, budget.native)
+}
+
+type toolFormatBudget struct {
+	mu      sync.Mutex
+	calls   int
+	native  bool
+	records []map[string]any
+}
+
+func (b *toolFormatBudget) RoundTrip(request *http.Request) (*http.Response, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.calls >= 2 || !strings.HasSuffix(request.URL.Path, "/chat/completions") {
+		return nil, errors.New("live probe HTTP budget exhausted")
+	}
+	data, err := io.ReadAll(request.Body)
+	if err != nil {
+		return nil, errors.New("could not inspect synthetic probe request")
+	}
+	var body map[string]json.RawMessage
+	if json.Unmarshal(data, &body) != nil {
+		return nil, errors.New("invalid synthetic probe request")
+	}
+	if _, exists := body["response_format"]; exists {
+		b.native = true
+		return nil, errors.New("terminal-tool probe unexpectedly included native response_format")
+	}
+	request.Body = io.NopCloser(bytes.NewReader(data))
+	b.calls++
+	response, err := http.DefaultTransport.RoundTrip(request)
+	record := map[string]any{"request": json.RawMessage(data)}
+	b.records = append(b.records, record)
+	if err != nil {
+		record["transport_error"] = err.Error()
+		return response, err
+	}
+	raw, readErr := io.ReadAll(io.LimitReader(response.Body, (1<<20)+1))
+	_ = response.Body.Close()
+	if readErr != nil || len(raw) > 1<<20 {
+		return nil, errors.New("could not read bounded synthetic probe response")
+	}
+	record["status"] = response.StatusCode
+	var decoded any
+	if json.Unmarshal(raw, &decoded) == nil {
+		record["response"] = decoded
+	} else {
+		record["response"] = string(raw)
+	}
+	response.Body = io.NopCloser(bytes.NewReader(raw))
+	return response, nil
+}

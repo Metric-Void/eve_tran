@@ -47,3 +47,44 @@ Private credential-redacted traces are saved only to ignored `.cache/`.
 alias fixture, without modifying real CSVs. It is opt-in via
 `EVE_TRAN_DICTIONARY_LIVE_CONFIG` and `EVE_TRAN_DICTIONARY_CORPUS`, not the normal
 suite. It must not be mistaken for a real-glossary or inferred-alias result.
+
+## Tool calls versus native JSON schema (can incur charges)
+
+```sh
+uv run experiments/retrieval/tool_format_probe.py \
+  --config ../eve-tran-deploy/config.yaml --env-file .env \
+  --model deepseek/deepseek-v4.1-flash-1017 --provider 'Sail Research'
+```
+
+This bypasses Eino and the application and calls the official OpenRouter endpoint
+directly. It resolves/pins the provider route, disables fallback, and compares
+`tool_choice: auto` / a forced function, with/without native JSON schema and
+reasoning. Six first-turn requests and at most one final-turn request; each has
+a 2,048-token ceiling and a 60-second timeout. There are no retries. The final
+control supplies a synthetic tool result; no model-selected code is executed.
+Credentials are never printed; redacted reports go to ignored `.cache/`.
+Use `--max-requests` to reduce the request budget.
+
+On 2026-12-02, the selected DeepSeek/Sail Research route returned real tool calls
+without schema, empty/dummy final text with schema, and HTTP 400 for forced
+tools plus schema. Disabling reasoning did not restore schema-mode tool calls.
+Applying native schema only after the real tool result produced the correct final
+answer. See [compatibility findings](../../docs/tool-format-findings.md).
+
+`TestTerminalToolRouteLiveProbe` checks the existing Go/Eino translator on the
+same route with `terminal_tool`: one synthetic lookup and one final submission,
+with a hard limit of two generation HTTP requests. Opt in explicitly:
+
+```sh
+EVE_TRAN_TOOL_FORMAT_LIVE_CONFIG="$PWD/../eve-tran-deploy/config.yaml" \
+EVE_TRAN_TOOL_FORMAT_ENV_FILE="$PWD/.env" \
+EVE_TRAN_TOOL_FORMAT_MODEL=deepseek/deepseek-v4.1-flash-1017 \
+EVE_TRAN_TOOL_FORMAT_PROVIDER=sail-research/fp4/us \
+EVE_TRAN_TOOL_FORMAT_REPORT="$PWD/.cache/tool-format-sdk.json" \
+  go test -count=1 -run '^TestTerminalToolRouteLiveProbe$' -v ./internal/livetest
+```
+
+The Go control was blocked by an upstream shared-pool 429 (`ttft_deadline_guard`,
+retry hint 180 seconds). It is recorded as inconclusive, not a passing workaround.
+The report confirms that the SDK request includes both tools and omits
+`response_format`. Normal tests skip this live probe entirely.
