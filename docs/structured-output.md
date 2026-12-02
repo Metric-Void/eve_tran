@@ -99,6 +99,12 @@ the configured repair budget afterward. The same request timeout and per-call
 output-token ceiling apply throughout. Logs distinguish `output_phase`,
 `finalization_attempts`, and `repair_attempts`. Tool intentions in prose/reasoning
 are never executed, and tools returned during schema-only finalization are rejected.
+
+With OpenRouter server tools enabled, `terminal_tool` can also need a normal
+final-submission turn: the upstream server loop may finish with all tools
+disabled and return prose. The app then re-enables only `submit_translation`
+without consuming a repair attempt. Server research and local lookups cannot run
+on that final-submission turn.
 Both strategies use the same validation. Unknown tools, truncated generation, and
 provider/network failures are not silently retried as schema repairs.
 

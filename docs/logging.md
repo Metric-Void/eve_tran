@@ -42,9 +42,14 @@ For example:
 - `llm_response`: the last response body on a non-error HTTP status. This helps
   diagnose a provider returning HTTP 200 with malformed or unexpected content.
 - `finish_reason`: e.g. `length`, refusal/filtering, or ordinary completion.
-- `server_tool_calls`: cumulative server-tool steps consumed, separate from local
+- `server_tool_calls`: cumulative server-tool call allowance consumed, separate from local
   `tool_calls`. Debug events `server_tools.request` and `server_tools.usage` show
   the remaining budget and upstream aggregate usage. See [server tools](server-tools.md).
+- `server_tool_usage_requested`, `server_tool_usage_executed`,
+  `server_tool_request_allowance`: numeric counters retained even when raw
+  response logging is truncated. A `server_tool_budget_overrun` warning means
+  an upstream batch exceeded the requested allowance; further server tools
+  are disabled without discarding an otherwise usable answer.
 - `model_output`: the last parsed model response, including final text/tool calls.
   A validation failure can be inspected without rerunning a paid generation.
 - Generation/lookup/repair counts, `generation_duration_ms`, and timeout/cancellation

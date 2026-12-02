@@ -7,6 +7,7 @@ import "errors"
 type Options struct {
 	Fuzzy                bool    `yaml:"fuzzy" json:"fuzzy"`
 	MinRunes             int     `yaml:"min_runes" json:"min_runes"`
+	MinGlossaryRunes     int     `yaml:"min_glossary_runes" json:"min_glossary_runes"`
 	MaxSpanRunes         int     `yaml:"max_span_runes" json:"max_span_runes"`
 	MinPrefixRatio       float64 `yaml:"min_prefix_ratio" json:"min_prefix_ratio"`
 	MinEditSimilarity    float64 `yaml:"min_edit_similarity" json:"min_edit_similarity"`
@@ -28,7 +29,7 @@ type Options struct {
 }
 
 func Defaults() Options {
-	return Options{Fuzzy: true, MinRunes: 2, MaxSpanRunes: 48,
+	return Options{Fuzzy: true, MinRunes: 2, MinGlossaryRunes: 1, MaxSpanRunes: 48,
 		MinPrefixRatio: 0.5, MinEditSimilarity: 0.8, MinEditRunes: 4, MaxEdits: 2,
 		MinSubsequenceRatio: 0.65, MinSubsequenceRunes: 3,
 		CandidatesPerMention: 3, MaxMentions: 256, MaxCandidates: 256,
@@ -37,7 +38,7 @@ func Defaults() Options {
 }
 
 func (o Options) Validate() error {
-	if o.MinRunes < 1 || o.MinRunes > 8 || o.MaxSpanRunes < o.MinRunes || o.MaxSpanRunes > 256 ||
+	if o.MinRunes < 1 || o.MinRunes > 8 || o.MinGlossaryRunes < 1 || o.MinGlossaryRunes > 8 || o.MaxSpanRunes < o.MinRunes || o.MaxSpanRunes > 256 ||
 		!(o.MinPrefixRatio > 0 && o.MinPrefixRatio <= 1) || !(o.MinEditSimilarity > 0 && o.MinEditSimilarity <= 1) ||
 		o.MinEditRunes < 2 || o.MinEditRunes > 64 || o.MaxEdits < 0 || o.MaxEdits > 4 ||
 		!(o.MinSubsequenceRatio > 0 && o.MinSubsequenceRatio <= 1) || o.MinSubsequenceRunes < 2 || o.MinSubsequenceRunes > 64 ||

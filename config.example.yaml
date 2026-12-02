@@ -128,6 +128,7 @@ sde:
 retrieval:
   fuzzy: true
   min_runes: 2
+  min_glossary_runes: 1 # Exact user-authored names; public/fuzzy thresholds stay unchanged.
   max_span_runes: 48
   min_prefix_ratio: 0.5
   min_edit_similarity: 0.8

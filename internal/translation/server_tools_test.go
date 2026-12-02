@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"testing"
 
 	"eve-tran/internal/config"
+	"eve-tran/internal/failurelog"
 )
 
 func TestServerToolWireMergeAndTranslationBudget(t *testing.T) {
@@ -144,7 +146,7 @@ func TestServerToolTransportGuardsAndUsage(t *testing.T) {
 		{"no_activity", `{}`, `{"usage":{}}`, true, false, 0},
 		{"usage", `{}`, `{"usage":{"server_tool_use_details":{"tool_calls_requested":1,"tool_calls_executed":1}}}`, true, false, 1},
 		{"rejected_attempt", `{}`, `{"usage":{"server_tool_use_details":{"tool_calls_requested":1,"tool_calls_executed":0}}}`, true, false, 1},
-		{"over_budget", `{}`, `{"usage":{"server_tool_use_details":{"tool_calls_requested":3,"tool_calls_executed":3}}}`, true, true, 0},
+		{"over_budget", `{}`, `{"usage":{"server_tool_use_details":{"tool_calls_requested":3,"tool_calls_executed":3}}}`, true, false, 3},
 		{"negative", `{}`, `{"usage":{"server_tool_use_details":{"tool_calls_executed":-1}}}`, true, true, 0},
 		{"malformed_response", `{}`, `not JSON`, true, true, 0},
 		{"schema_conflict", `{"response_format":{}}`, `{}`, true, true, 0},
@@ -295,5 +297,81 @@ func TestWebFetchWireDeclaration(t *testing.T) {
 				t.Error("default fetch engine mutated shared configuration")
 			}
 		})
+	}
+}
+
+func TestParallelServerOverrunStillFinalizesTerminalOutput(t *testing.T) {
+	t.Setenv("SERVER_TOOL_TEST_KEY", "fixture")
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		tools, _ := body["tools"].([]any)
+		message := map[string]any{"role": "assistant"}
+		finish := "tool_calls"
+		switch requests {
+		case 1, 2:
+			if body["max_tool_calls"] != float64(2) || body["parallel_tool_calls"] != false {
+				t.Errorf("bad server allowance/serialization: %v", body)
+			}
+			if len(tools) != 4 {
+				t.Errorf("lost a local/server tool: %v", tools)
+			}
+			for _, raw := range tools {
+				tool := raw.(map[string]any)
+				if strings.HasPrefix(tool["type"].(string), "openrouter:") {
+					if tool["parameters"].(map[string]any)["max_uses"] != float64(2) {
+						t.Error("per-tool max_uses missing")
+					}
+				}
+			}
+			if requests == 1 {
+				message["tool_calls"] = []any{
+					map[string]any{"id": "lookup-a", "type": "function", "function": map[string]any{"name": "search_terms", "arguments": `{"query":"Raven"}`}},
+					map[string]any{"id": "lookup-b", "type": "function", "function": map[string]any{"name": "search_terms", "arguments": `{"query":"Raven"}`}},
+				}
+			} else {
+				message["content"] = "乌鸦\naction: translated\ndetected_languages: [en]"
+				finish = "stop"
+			}
+		case 3:
+			if len(tools) != 1 || body["max_tool_calls"] != nil || body["response_format"] != nil {
+				t.Errorf("terminal finalization was not isolated: %v", body)
+			}
+			message["tool_calls"] = []any{map[string]any{"id": "final", "type": "function", "function": map[string]any{"name": "submit_translation", "arguments": validResult}}}
+		default:
+			t.Error("unexpected extra generation")
+		}
+		response := map[string]any{"choices": []any{map[string]any{"index": 0, "finish_reason": finish, "message": message}}}
+		if requests == 2 {
+			response["usage"] = map[string]any{"server_tool_use_details": map[string]int{"tool_calls_requested": 3, "tool_calls_executed": 3, "web_search_requests": 2}}
+		}
+		_ = json.NewEncoder(w).Encode(response)
+	}))
+	defer server.Close()
+	cfg := config.Defaults().LLM
+	cfg.Enabled, cfg.Driver, cfg.Model, cfg.BaseURL, cfg.APIKeyEnv = true, "openrouter", "fixture", server.URL, "SERVER_TOOL_TEST_KEY"
+	cfg.SystemPrompt, cfg.OutputStrategy, cfg.OutputRepairAttempts = "Translate the source.", "terminal_tool", 0
+	cfg.MaxToolRounds, cfg.MaxToolCalls = 5, 100
+	cfg.ServerTools = config.ServerTools{Enabled: true, MaxCallsPerTranslation: 2, Tools: []config.ServerTool{
+		{Type: "openrouter:web_search"}, {Type: "openrouter:web_fetch"},
+	}}
+	provider, err := New(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := failurelog.New(context.Background(), failurelog.Defaults())
+	result, err := provider.Translate(ctx, Request{Text: "Raven", TargetLanguage: "zh"}, nil)
+	if err != nil || result.Text == "" || requests != 3 {
+		t.Fatalf("valid upstream response became a 502: result=%+v requests=%d err=%v", result, requests, err)
+	}
+	attrs := failurelog.Fields(ctx, errors.New("inspect counters"))
+	fields := map[string]any{}
+	for at := 0; at < len(attrs); at += 2 {
+		fields[attrs[at].(string)] = attrs[at+1]
+	}
+	if fields["server_tool_calls"] != 3 || fields["server_tool_budget_overrun"] != true || fields["finalization_attempts"] != 1 || fields["repair_attempts"] != 0 {
+		t.Fatalf("overrun/finalization counters incorrect: %v", fields)
 	}
 }

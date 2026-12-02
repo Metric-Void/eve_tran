@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -88,6 +89,19 @@ func (t serverToolTransport) RoundTrip(request *http.Request) (*http.Response, e
 		if tool.Type == "openrouter:web_fetch" && parameters["engine"] == nil {
 			parameters["engine"] = "openrouter" // Server-orchestrated, no native-tool accounting gap.
 		}
+		// Per-backend limits supplement the step-based outer loop, but do not
+		// form a strict aggregate cap across mixed/parallel server tools.
+		if tool.Type == "openrouter:web_search" || tool.Type == "openrouter:web_fetch" {
+			limit := perRequest
+			if rawLimit, ok := parameters["max_uses"]; ok {
+				encoded, _ := json.Marshal(rawLimit)
+				var configured int
+				if json.Unmarshal(encoded, &configured) == nil && configured > 0 {
+					limit = min(limit, configured)
+				}
+			}
+			parameters["max_uses"] = limit
+		}
 		data, err := json.Marshal(config.ServerTool{Type: tool.Type, Parameters: parameters})
 		if err != nil {
 			return nil, errors.New("could not encode configured server tool")
@@ -96,6 +110,12 @@ func (t serverToolTransport) RoundTrip(request *http.Request) (*http.Response, e
 	}
 	body["tools"], _ = json.Marshal(tools)
 	body["max_tool_calls"], _ = json.Marshal(perRequest)
+	// OpenRouter's loop budget is step-based: a parallel batch may execute
+	// more individual calls than the requested allowance. Ask for serial calls
+	// by default, while respecting an explicit operator override.
+	if body["parallel_tool_calls"] == nil {
+		body["parallel_tool_calls"] = json.RawMessage("false")
+	}
 	encoded, err := json.Marshal(body)
 	if err != nil {
 		return nil, errors.New("could not encode server-tool request")
@@ -147,14 +167,25 @@ func (t serverToolTransport) RoundTrip(request *http.Request) (*http.Response, e
 		return nil, errors.New("invalid server-tool response JSON")
 	}
 	if usage := result.Usage.Details; usage != nil {
-		if usage.Requested < 0 || usage.Executed < 0 || usage.Searches < 0 ||
-			usage.Executed > perRequest {
-			return nil, errors.New("provider returned inconsistent or over-budget server-tool usage")
+		failurelog.Set(request.Context(), "server_tool_usage_requested", usage.Requested)
+		failurelog.Set(request.Context(), "server_tool_usage_executed", usage.Executed)
+		failurelog.Set(request.Context(), "server_tool_request_allowance", perRequest)
+		if usage.Requested < 0 || usage.Executed < 0 || usage.Searches < 0 {
+			return nil, errors.New("provider returned negative server-tool usage counters")
 		}
 		// Charge attempted steps too, including rejected calls; never refund an
 		// exhausted allowance merely because a tool failed to execute.
-		turn.run.used += min(remaining, max(usage.Requested, usage.Executed))
+		consumed := max(usage.Requested, usage.Executed)
+		if consumed > int(^uint(0)>>1)-turn.run.used {
+			return nil, errors.New("provider server-tool usage counter overflow")
+		}
+		turn.run.used += consumed
 		failurelog.Set(request.Context(), "server_tool_calls", turn.run.used)
+		if consumed > remaining {
+			failurelog.Set(request.Context(), "server_tool_budget_overrun", true)
+			slog.WarnContext(request.Context(), "OpenRouter server-tool allowance exceeded; disabling further server tools",
+				"request_allowance", perRequest, "requested", usage.Requested, "executed", usage.Executed, "cumulative_calls", turn.run.used)
+		}
 		debugtrace.Add(request.Context(), "server_tools.usage", map[string]any{
 			"requested": usage.Requested, "executed": usage.Executed,
 			"web_search_requests": usage.Searches, "remaining_calls": turn.run.remaining(),

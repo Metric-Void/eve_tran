@@ -66,7 +66,8 @@ See the complete `retrieval` block in `config.example.yaml`. Key controls:
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `min_runes` | 2 | Minimum exact/fuzzy name span (an explicit full one-character exact query still works) |
+| `min_runes` | 2 | Minimum public-dictionary exact/fuzzy span; also the glossary fuzzy minimum (explicit full one-character exact queries still work) |
+| `min_glossary_runes` | 1 | Minimum exact user-authored glossary span; permits explicit one-character CJK aliases inside messages without lowering public/fuzzy thresholds |
 | `max_span_runes` | 48 | Maximum fuzzy span length, not total message length |
 | `min_prefix_ratio` | 0.5 | Shortened prefix length / stored name length |
 | `min_subsequence_ratio` | 0.65 | Required coverage for ordered-character omissions |
@@ -80,6 +81,15 @@ See the complete `retrieval` block in `config.example.yaml`. Key controls:
 | `max_payload_runes` | 48000 | Serialized candidate payload budget |
 | `max_fuzzy_candidates` | 128 | Name comparisons retained per fuzzy span |
 | `max_fuzzy_comparisons` | 100000 | Total distance/completion comparisons per lookup |
+
+Explicit short glossary names are scanned inside longer messages: for example,
+a user entry `针 → filament` can ground the `针` span in `捏针`, with its
+transport-related context available to the model before any web research.
+Previously the shared two-rune threshold suppressed this entry except for a
+whole-query lookup of `针`. The separate glossary threshold fixes that general
+retrieval gap; it is not a blind string replacement or a forced sense. A sewing
+message may still require a different sense. Public/fuzzy thresholds and Latin
+word boundaries remain unchanged. Set `min_glossary_runes: 2` to opt out.
 
 `dictionary_fuzzy_budget_exhausted` and `dictionary_context_truncated` are
 reported in traces and translation response warnings, not silently hidden.

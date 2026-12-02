@@ -131,7 +131,13 @@ func (e Engine) Lookup(ctx context.Context, query string) (Result, error) {
 	}
 	exact := []hit{}
 	for _, i := range indexes {
-		h, err := i.exact(ctx, text, e.Options)
+		options := e.Options
+		if i == e.Glossary {
+			// Explicit user-authored names may be shorter than the safe public
+			// dictionary/fuzzy threshold. Word boundaries still apply.
+			options.MinRunes = e.Options.MinGlossaryRunes
+		}
+		h, err := i.exact(ctx, text, options)
 		if err != nil {
 			return result, err
 		}

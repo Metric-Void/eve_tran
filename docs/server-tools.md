@@ -39,7 +39,9 @@ llm:
 `enabled` defaults to `false`. The budget defaults to **2** when omitted or zero;
 negative values (including `-1`) are rejected. To disable execution, set
 `enabled: false`. Positive budgets above 30 can span multiple HTTP generations;
-each generation is capped at OpenRouter's maximum of 30 remaining steps.
+each request forwards at most 30 remaining steps to OpenRouter. This is an
+allowance target, **not a strict individual-call/spend cap**: an upstream step
+can contain a parallel batch of multiple calls.
 
 The `tools` entries follow OpenRouter's `type` / `parameters` format. Unknown
 types/parameters, duplicate tools, malformed parameter values, and incompatible
@@ -109,11 +111,21 @@ are never combined in the same request.
 `llm.max_tool_calls` still counts **local glossary calls** only.
 `server_tools.max_calls_per_translation` tracks a separate request-local budget.
 Before each eligible generation, the application forwards the remaining server
-allowance as OpenRouter's top-level `max_tool_calls`. Afterward, it subtracts
-the greater of reported requested/executed steps from
+allowance as OpenRouter's top-level `max_tool_calls`, defaults
+`parallel_tool_calls` to `false` unless explicitly configured in `extra_body`,
+and clamps each web tool's `max_uses` to the remaining per-request allowance.
+These controls reduce overshoot but cannot turn a server-owned loop into a
+strict aggregate cap. Afterward, it subtracts
+the greater of reported requested/executed calls from
 `usage.server_tool_use_details`; rejected attempts do not refund the budget.
 Missing details mean no server activity according to OpenRouter's contract.
-Inconsistent or over-budget executed counts fail the translation.
+Negative/malformed counters fail the translation. Counts above the remaining
+translation-wide allowance are recorded accurately, emit a warning, and disable
+further server tools; they do **not** discard a usable provider response or
+trigger a retry.
+Diagnostic fields include `server_tool_usage_requested`,
+`server_tool_usage_executed`, `server_tool_request_allowance`, and
+`server_tool_budget_overrun`.
 `extra_body` cannot override `tools`, `max_tool_calls`, or
 `stop_server_tools_when`.
 
@@ -122,6 +134,28 @@ can incur charges. Native search is excluded precisely because its counters and
 limits differ. All generations share the translation timeout.
 Non-streaming responses on server-tool generations are bounded to 16 MiB while
 inspecting usage; larger or unreadable responses fail without retry.
+
+OpenRouter may force a natural-language answer with **all** tools disabled when
+its internal loop stops, including our `submit_translation` function. In
+`terminal_tool` mode, such an answer now starts a normal final-submission turn:
+server/lookup tools are removed, `submit_translation` is re-enabled (and forced
+where supported), and the complete source, glossary and exposed references are
+retained. This increments `finalization_attempts`, not `repair_attempts`, and
+works even when output repairs are disabled. Invalid final submissions still
+use the ordinary repair policy.
+
+### Parallel-call reproduction
+
+A bounded direct generic-routing probe with the configured DeepSeek model sent
+`max_tool_calls: 1` and requested three public searches in parallel. OpenRouter
+returned HTTP 200 with `tool_calls_requested: 3`, `tool_calls_executed: 3`,
+and `web_search_requests: 3`. Its public OpenAPI `StopServerToolsWhen` schema
+also documents that pending tool calls execute before a final tool-disabled turn.
+The earlier assumption that this field strictly bounded individual executions
+was incorrect; rejecting that response caused an application-generated 502.
+The regression suite covers two local lookups followed by an over-budget server
+response and a successful isolated terminal submission with zero repairs.
+After these fixes, all 27 generic-routing live scenarios passed again.
 
 Debug events `server_tools.request` and `server_tools.usage` show declarations,
 remaining allowance, and aggregate counters; `provider.http` includes numeric

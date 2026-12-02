@@ -100,3 +100,24 @@ generic-routing matrix covering all supported engines, domain-filter
 requests, direct answers, mixed tools, native finalization and repairs. All 16
 passed using the configured key/model without HTTP 429. Eleven added fetch cases
 also passed, including all four fetch engines and a content-dependent marker test.
+
+## Single-character glossary regression
+
+`TestShortGlossaryTranslationLiveRegression` checks the actual selected CSV
+against an exported public SDE corpus and translates the supplied fleet-message
+regression with server tools disabled/enabled. It verifies that `针` is in upfront
+retrieval and the final output uses the supplied `filament` sense, preserving
+the link placeholder. No example-specific aliases are injected or written:
+
+```sh
+EVE_TRAN_SHORT_GLOSSARY_LIVE_CONFIG="$PWD/../eve-tran-deploy/config.yaml" \
+EVE_TRAN_SHORT_GLOSSARY_CSV="$PWD/../eve-tran-deploy/glossaries/shared.csv" \
+EVE_TRAN_DICTIONARY_CORPUS="$PWD/.cache/termbase-corpus.json" \
+EVE_TRAN_TOOL_FORMAT_ENV_FILE="$PWD/.env" \
+EVE_TRAN_TOOL_FORMAT_REPORT="$PWD/.cache/filament-glossary-regression.json" \
+  go test -count=1 -timeout 3m -run '^TestShortGlossaryTranslationLiveRegression$' -v ./internal/livetest
+```
+
+This is opt-in, can incur provider/search charges, and allows at most four
+generation HTTP requests per variant. It retains the configured model/prompt/
+reasoning and uses generic OpenRouter routing.
