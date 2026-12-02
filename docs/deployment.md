@@ -8,10 +8,13 @@ and manual dispatch:
 1. Formatting/module checks, `go vet`, and the race-enabled Go suite against
    PostgreSQL 17/pgvector, including real migration and scope-isolation tests.
 2. After tests pass, build the Dockerfile's non-root `runtime` target for
-   `linux/amd64` and health-check it with read-only public configuration.
-3. Upload a seven-day image artifact named `eve-tran-linux-amd64-<commit>`.
-4. On trusted `main` / `v*` runs, publish that exact tested image to
-   `ghcr.io/<owner>/<repository>` (lowercase).
+    `linux/amd64` and `linux/arm64`, each on a native GitHub-hosted runner, and
+    health-check both with read-only public configuration.
+3. Upload seven-day artifacts named `eve-tran-linux-amd64-<commit>` and
+   `eve-tran-linux-arm64-<commit>`.
+4. On trusted `main` / `v*` runs, publish those exact tested images to
+   `ghcr.io/<owner>/<repository>` (lowercase) and assemble multi-platform tags.
+   Publishing waits for both architecture builds to pass.
 
 Actions are pinned by commit. Test/build jobs have read-only repository
 permissions and no provider secrets; paid live tests do not run. A separate
@@ -27,6 +30,11 @@ For this repository, the image is `ghcr.io/metric-void/eve_tran`:
 | `sha-<full commit>` | Commit-specific image; recommended for pinned deployments |
 | `v1.2.3`, `1.2.3` | Image built from the matching version tag |
 
+All shared tags contain both architectures; Docker/Coolify chooses the matching
+image automatically. Architecture-specific staging tags are
+`sha-<full commit>-amd64` and `sha-<full commit>-arm64`. The publish job combines
+their registry digests without rebuilding or executing the images.
+
 Packages appear only after the updated publish job successfully pushes.
 Publishing needs the repository's Actions token to have package-write access;
 organization policies or an existing package's access settings can restrict it.
@@ -35,11 +43,11 @@ authenticate deployment hosts with a token allowed to read it (`read:packages`,
 with any required organization authorization). No registry PAT is needed in CI.
 
 Artifacts are still available even on PR runs.
-Download/extract the artifact and load it locally:
+Download/extract the artifact matching your machine's architecture and load it locally:
 
 ```sh
 docker load --input eve-tran-image.tar
-docker image inspect eve-tran:sha-<commit>
+docker image inspect eve-tran:sha-<commit>-arm64  # Or -amd64 for that artifact.
 ```
 
 The artifact contains only the production image, not configuration or credentials.

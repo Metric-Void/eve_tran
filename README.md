@@ -188,10 +188,12 @@ When changing the OpenAPI contract, regenerate bindings with `go generate ./api`
 
 [GitHub Actions](.github/workflows/ci.yml) checks formatting, dependencies, vet,
 and database-backed race tests. After tests pass, it builds and health-checks the
-non-root `linux/amd64` production image and uploads a downloadable image artifact.
+non-root production images for `linux/amd64` and `linux/arm64`, each with a
+downloadable image artifact.
 It runs on pull requests, `main`, `v*` tags, and manual dispatch.
 Trusted `main` and version-tag runs also publish the tested image to GitHub
-Container Registry (GHCR); pull requests never publish.
+Container Registry (GHCR) under shared multi-platform tags; pull requests never
+publish. Docker automatically selects the host architecture.
 See [image tags and artifact usage](docs/deployment.md#github-actions).
 
 ## Further reading
