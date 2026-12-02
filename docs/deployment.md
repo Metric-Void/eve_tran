@@ -154,6 +154,15 @@ credential variables. Restart after environment changes.
 builds and must not be printed or committed.
 See [structured output](structured-output.md) for capabilities/output controls.
 
+If startup reports an empty credential, check the **exact** variable named by
+`llm.api_key_env` (or `rerank.api_key_env`) in the running app container's runtime
+environment. Provider, translator client, and database keys are separate.
+Coolify must supply provider credentials at runtime, not just build time;
+recreate/redeploy after changing them. Compose disables app-side dotenv loading,
+and forwards only the provider variables listed above unless you extend its
+environment mapping. New errors distinguish unset variables, empty variables,
+and empty credential files without showing values or private file paths.
+
 ## Optional per-mention reranking
 
 ```yaml

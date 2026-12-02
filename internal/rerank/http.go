@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -35,7 +36,7 @@ func New(cfg config.Rerank) (*Client, error) {
 	}
 	key, err := config.Secret(cfg.APIKeyEnv, cfg.APIKeyFile, false)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("rerank credential: %w", err)
 	}
 	return &Client{
 		settings: cfg, key: key,

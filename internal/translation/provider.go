@@ -59,7 +59,7 @@ func NewWithTransport(ctx context.Context, cfg config.LLM, transport http.RoundT
 	}
 	key, err := config.Secret(cfg.APIKeyEnv, cfg.APIKeyFile, true)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("llm credential: %w", err)
 	}
 	plan, err := resolveOutput(ctx, cfg, http.DefaultTransport)
 	if err != nil {

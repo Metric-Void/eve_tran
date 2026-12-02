@@ -450,9 +450,13 @@ func validateCredential(env, file string) error {
 
 // Secret resolves credentials without embedding secret values in errors.
 func Secret(env, file string, required bool) (string, error) {
+	if err := validateCredential(env, file); err != nil {
+		return "", err
+	}
 	var value string
+	var present bool
 	if env != "" {
-		value = os.Getenv(env)
+		value, present = os.LookupEnv(env)
 	}
 	if file != "" {
 		f, err := os.Open(file)
@@ -468,7 +472,16 @@ func Secret(env, file string, required bool) (string, error) {
 	}
 	value = strings.TrimSpace(value)
 	if (required || env != "" || file != "") && value == "" {
-		return "", errors.New("configured credential is empty")
+		if file != "" {
+			return "", errors.New("configured credential file is empty")
+		}
+		if env != "" {
+			if !present {
+				return "", fmt.Errorf("credential environment variable %q is not set; supply it to the application process", env)
+			}
+			return "", fmt.Errorf("credential environment variable %q is empty; set a nonempty value and recreate or restart the application process", env)
+		}
+		return "", errors.New("no credential source configured; set api_key_env or api_key_file")
 	}
 	if strings.ContainsAny(value, "\r\n") {
 		return "", errors.New("configured credential must be a single line")
