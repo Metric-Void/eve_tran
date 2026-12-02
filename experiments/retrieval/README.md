@@ -88,3 +88,9 @@ The Go control was blocked by an upstream shared-pool 429 (`ttft_deadline_guard`
 retry hint 180 seconds). It is recorded as inconclusive, not a passing workaround.
 The report confirms that the SDK request includes both tools and omits
 `response_format`. Normal tests skip this live probe entirely.
+
+The implemented native two-phase flow has a separate gated control. Use the
+same variables above with `-run '^TestNativeTwoPhaseRouteLiveProbe$'` and a
+distinct report path. Its hard two-request budget permits one synthetic lookup
+without schema, then a schema-only final answer. It rejects any outbound request
+combining native schema with callable tools.

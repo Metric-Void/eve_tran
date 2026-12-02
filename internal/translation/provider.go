@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"eve-tran/internal/config"
@@ -26,10 +27,11 @@ import (
 )
 
 type Eino struct {
-	model    model.BaseChatModel
-	settings config.LLM
-	plan     *OutputPlan
-	secrets  []string
+	model       model.BaseChatModel
+	nativeModel model.BaseChatModel
+	settings    config.LLM
+	plan        *OutputPlan
+	secrets     []string
 }
 
 func (e *Eino) OutputPlan() OutputPlan {
@@ -100,7 +102,7 @@ func NewWithTransport(ctx context.Context, cfg config.LLM, transport http.RoundT
 	}
 	format := outputSchema()
 	native := plan.Strategy == "native_json_schema"
-	var cm model.BaseChatModel
+	var cm, nativeCM model.BaseChatModel
 	switch cfg.Driver {
 	case "openai":
 		options := &openai.ChatModelConfig{
@@ -108,15 +110,17 @@ func NewWithTransport(ctx context.Context, cfg config.LLM, transport http.RoundT
 			HTTPClient: client, MaxCompletionTokens: tokenLimit,
 			ExtraFields: extraFields,
 		}
-		if native {
-			options.ResponseFormat = &openai.ChatCompletionResponseFormat{
+		cm, err = openai.NewChatModel(ctx, options)
+		if native && err == nil {
+			finalOptions := *options
+			finalOptions.ResponseFormat = &openai.ChatCompletionResponseFormat{
 				Type: openai.ChatCompletionResponseFormatTypeJSONSchema,
 				JSONSchema: &openai.ChatCompletionResponseFormatJSONSchema{
 					Name: "translation", Strict: true, JSONSchema: format,
 				},
 			}
+			nativeCM, err = openai.NewChatModel(ctx, &finalOptions)
 		}
-		cm, err = openai.NewChatModel(ctx, options)
 	case "openrouter":
 		extra := make(map[string]any, len(extraFields)+1)
 		for k, v := range extraFields {
@@ -135,15 +139,17 @@ func NewWithTransport(ctx context.Context, cfg config.LLM, transport http.RoundT
 			HTTPClient: client, MaxCompletionTokens: tokenLimit,
 			ExtraFields: extra,
 		}
-		if native {
-			options.ResponseFormat = &openrouter.ChatCompletionResponseFormat{
+		cm, err = openrouter.NewChatModel(ctx, options)
+		if native && err == nil {
+			finalOptions := *options
+			finalOptions.ResponseFormat = &openrouter.ChatCompletionResponseFormat{
 				Type: openrouter.ChatCompletionResponseFormatTypeJSONSchema,
 				JSONSchema: &openrouter.ChatCompletionResponseFormatJSONSchema{
 					Name: "translation", Strict: true, JSONSchema: format,
 				},
 			}
+			nativeCM, err = openrouter.NewChatModel(ctx, &finalOptions)
 		}
-		cm, err = openrouter.NewChatModel(ctx, options)
 	case "anthropic":
 		maxTokens := cfg.MaxOutputTokens
 		if maxTokens == -1 {
@@ -162,10 +168,12 @@ func NewWithTransport(ctx context.Context, cfg config.LLM, transport http.RoundT
 		if cfg.BaseURL != "" {
 			options.BaseURL = &cfg.BaseURL
 		}
-		if native {
-			options.ResponseFormat = &claude.ResponseFormat{Schema: format}
-		}
 		cm, err = claude.NewChatModel(ctx, options)
+		if native && err == nil {
+			finalOptions := *options
+			finalOptions.ResponseFormat = &claude.ResponseFormat{Schema: format}
+			nativeCM, err = claude.NewChatModel(ctx, &finalOptions)
+		}
 	default:
 		return nil, errors.New("unsupported LLM driver")
 	}
@@ -177,7 +185,7 @@ func NewWithTransport(ctx context.Context, cfg config.LLM, transport http.RoundT
 	for _, value := range cfg.Headers {
 		secrets = append(secrets, value)
 	}
-	return &Eino{model: cm, settings: cfg, plan: &plan, secrets: secrets}, nil
+	return &Eino{model: cm, nativeModel: nativeCM, settings: cfg, plan: &plan, secrets: secrets}, nil
 }
 
 type headerTransport struct {
@@ -303,6 +311,9 @@ func (e *Eino) Translate(ctx context.Context, request Request, terms []glossary.
 	}
 	if lookupEnabled {
 		prompt += "\nUse search_terms for additional candidate terminology when useful."
+		if strategy == "native_json_schema" {
+			prompt += "\nLookups are optional. When no lookup is needed, answer directly as a JSON object with text, action, and detected_languages. Use actual tool-call messages for lookups, never prose descriptions of intended calls."
+		}
 	} else {
 		prompt += "\nNo lookup tools are available. Use the supplied candidate data and contextual judgment."
 	}
@@ -342,8 +353,23 @@ func (e *Eino) Translate(ctx context.Context, request Request, terms []glossary.
 		{Role: schema.System, Content: prompt},
 		{Role: schema.User, Content: string(payload)},
 	}
-	calls, lookupRounds, repairs := 0, 0, 0
+	calls, lookupRounds, repairs, finalizations := 0, 0, 0, 0
 	repairing := false
+	finalizing := strategy == "native_json_schema" && !lookupEnabled
+	beginFinalization := func(draft *schema.Message) {
+		if draft != nil && strings.TrimSpace(draft.Content) != "" {
+			messages = append(messages, draft)
+		}
+		messages = append(messages, &schema.Message{Role: schema.User, Content: "Tool exploration is complete; no further tool calls are available. Produce the final translation from the complete original source_text and authorized terminology above. A prior draft is only context, not a replacement for the source. Return exactly one JSON object with text, action, and detected_languages, preserving required source content and the target-language policy."})
+		finalizing = true
+		finalizations++
+		reason := "lookup_budget_exhausted"
+		if draft != nil {
+			reason = "direct_answer_requires_structuring"
+		}
+		debugtrace.Add(ctx, "llm.finalization", map[string]any{"reason": reason, "finalization_attempts": finalizations,
+			"repair_attempts": repairs})
+	}
 	repair := func(response *schema.Message) bool {
 		if budgetReached(repairs, e.settings.OutputRepairAttempts) {
 			return false
@@ -384,7 +410,17 @@ func (e *Eino) Translate(ctx context.Context, request Request, terms []glossary.
 		failurelog.Set(ctx, "tool_calls", calls)
 		failurelog.Set(ctx, "repair_attempts", repairs)
 		failurelog.Stage(ctx, "tool_setup")
-		if repairing || budgetReached(lookupRounds, e.settings.MaxToolRounds) || budgetReached(calls, e.settings.MaxToolCalls) {
+		atLookupLimit := budgetReached(lookupRounds, e.settings.MaxToolRounds) || budgetReached(calls, e.settings.MaxToolCalls)
+		if strategy == "native_json_schema" && (finalizing || repairing || atLookupLimit) {
+			if !finalizing {
+				beginFinalization(nil)
+			}
+			activeTools = nil
+			cm = e.nativeModel
+			if cm == nil {
+				cm = e.model // In-memory test models may already implement both phases.
+			}
+		} else if repairing || atLookupLimit {
 			if strategy == "terminal_tool" {
 				activeTools = []*schema.ToolInfo{final}
 				cm, err = bind(activeTools)
@@ -399,9 +435,20 @@ func (e *Eino) Translate(ctx context.Context, request Request, terms []glossary.
 				return Result{}, err
 			}
 		}
+		phase := strategy
+		if strategy == "native_json_schema" {
+			phase = "tool_selection"
+			if finalizing {
+				phase = "native_finalization"
+			}
+		}
+		failurelog.Set(ctx, "output_phase", phase)
+		failurelog.Set(ctx, "finalization_attempts", finalizations)
 		if debugtrace.Enabled(ctx) {
 			debugtrace.Add(ctx, "llm.request", map[string]any{"step": step + 1, "messages": e.diagnosticMessages(messages),
-				"tools": activeTools, "output_schema": outputSchema(), "forced_final_tool": len(options) > 0})
+				"tools": activeTools, "output_schema": outputSchema(), "forced_final_tool": len(options) > 0,
+				"output_phase": phase, "native_schema": strategy == "native_json_schema" && finalizing,
+				"finalization_attempts": finalizations, "repair_attempts": repairs})
 		}
 		if failurelog.WantsPrompts(ctx) {
 			failurelog.Set(ctx, "prompts", e.diagnosticMessages(messages))
@@ -456,12 +503,19 @@ func (e *Eino) Translate(ctx context.Context, request Request, terms []glossary.
 				}
 				return result, nil
 			}
+			if strategy == "native_json_schema" && !finalizing {
+				beginFinalization(response)
+				continue
+			}
 			if !repair(response) {
 				return Result{}, err
 			}
 			continue
 		}
 		failurelog.Stage(ctx, "tool_validation")
+		if strategy == "native_json_schema" && finalizing {
+			return Result{}, errors.New("provider requested a tool during native finalization")
+		}
 		if !plan.Tools || strategy == "prompt_json" {
 			return Result{}, errors.New("tool-less model returned an unexpected tool call")
 		}

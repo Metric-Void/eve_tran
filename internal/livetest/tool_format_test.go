@@ -26,6 +26,15 @@ import (
 // Explicitly opt-in: at most two HTTP generation requests to the selected model
 // and route. No private glossary, database writes, repairs, or alternative models.
 func TestTerminalToolRouteLiveProbe(t *testing.T) {
+	toolRouteLiveProbe(t, "terminal_tool")
+}
+
+func TestNativeTwoPhaseRouteLiveProbe(t *testing.T) {
+	toolRouteLiveProbe(t, "native_json_schema")
+}
+
+func toolRouteLiveProbe(t *testing.T, strategy string) {
+	t.Helper()
 	path := os.Getenv("EVE_TRAN_TOOL_FORMAT_LIVE_CONFIG")
 	route := os.Getenv("EVE_TRAN_TOOL_FORMAT_PROVIDER")
 	modelName := os.Getenv("EVE_TRAN_TOOL_FORMAT_MODEL")
@@ -52,15 +61,18 @@ func TestTerminalToolRouteLiveProbe(t *testing.T) {
 	if llm.APIKeyFile != "" && !filepath.IsAbs(llm.APIKeyFile) {
 		llm.APIKeyFile = filepath.Join(filepath.Dir(path), llm.APIKeyFile)
 	}
-	llm.Enabled, llm.Model, llm.OutputStrategy = true, modelName, "terminal_tool"
+	llm.Enabled, llm.Model, llm.OutputStrategy = true, modelName, strategy
 	llm.SystemPrompt = "Translate the Chinese source to English. Before final submission you MUST call search_terms with query probe-orchid. The exact English translation is only in that tool's result; do not guess. Then call submit_translation with text set to that exact English name, action translated, and detected_languages [zh]."
+	if strategy == "native_json_schema" {
+		llm.SystemPrompt = "Translate the Chinese source to English. Before answering you MUST call search_terms exactly once with query probe-orchid. Do not issue any additional lookup for the source text or any other query: this synthetic test allows only one lookup call. The exact English translation is only in that tool's result; do not guess. After the result return JSON with text set to that exact English name, action translated, and detected_languages [zh]."
+	}
 	llm.MaxOutputTokens, llm.MaxToolRounds, llm.MaxToolCalls, llm.OutputRepairAttempts = 2048, 1, 1, 0
 	llm.Timeout = 60 * time.Second
 	llm.Temperature, llm.TopP, llm.TopK = nil, nil, nil
 	enabled := true
 	llm.Reasoning = config.Reasoning{Enabled: &enabled, Effort: "low"}
 	llm.ExtraBody = map[string]any{"provider": map[string]any{"only": []string{route}, "allow_fallbacks": false}}
-	budget := &toolFormatBudget{}
+	budget := &toolFormatBudget{nativeAllowed: strategy == "native_json_schema"}
 	ctx, cancel := context.WithTimeout(context.Background(), 65*time.Second)
 	defer cancel()
 	provider, err := translation.NewWithTransport(ctx, llm, budget)
@@ -79,7 +91,7 @@ func TestTerminalToolRouteLiveProbe(t *testing.T) {
 		Text: "请翻译暗号风铃，用工具获取英文。", TargetLanguage: "en", Retriever: source,
 	}, nil)
 	secret, _ := config.Secret(llm.APIKeyEnv, llm.APIKeyFile, true)
-	report := map[string]any{"model": modelName, "provider": route, "requests": budget.records,
+	report := map[string]any{"model": modelName, "provider": route, "strategy": strategy, "requests": budget.records,
 		"lookup_calls": lookups, "result": result}
 	if err != nil {
 		report["error"] = err.Error()
@@ -98,20 +110,26 @@ func TestTerminalToolRouteLiveProbe(t *testing.T) {
 		if secret != "" {
 			message = strings.ReplaceAll(message, secret, "[REDACTED]")
 		}
-		t.Fatalf("bounded terminal-tool probe failed: requests=%d lookups=%d error=%s", budget.calls, lookups, message)
+		t.Fatalf("bounded %s probe failed: requests=%d lookups=%d error=%s", strategy, budget.calls, lookups, message)
 	}
-	if result.Text != "Silver Orchard" || lookups != 1 || budget.calls != 2 {
+	// The application requires translation of the complete original source, not
+	// just the name embedded in its sentence. Accept surrounding translated prose.
+	if !strings.Contains(result.Text, "Silver Orchard") || lookups != 1 || budget.calls != 2 {
 		t.Fatalf("unexpected tool round trip: text=%q lookups=%d requests=%d", result.Text, lookups, budget.calls)
 	}
-	t.Logf("model=%s provider=%s requests=%d lookup_calls=%d final=%q native_schema_sent=%t",
-		modelName, route, budget.calls, lookups, result.Text, budget.native)
+	if budget.native != budget.nativeAllowed {
+		t.Fatal("native schema usage did not match the selected finalization strategy")
+	}
+	t.Logf("model=%s provider=%s strategy=%s requests=%d lookup_calls=%d final=%q native_schema_sent=%t",
+		modelName, route, strategy, budget.calls, lookups, result.Text, budget.native)
 }
 
 type toolFormatBudget struct {
-	mu      sync.Mutex
-	calls   int
-	native  bool
-	records []map[string]any
+	mu            sync.Mutex
+	calls         int
+	native        bool
+	nativeAllowed bool
+	records       []map[string]any
 }
 
 func (b *toolFormatBudget) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -130,7 +148,11 @@ func (b *toolFormatBudget) RoundTrip(request *http.Request) (*http.Response, err
 	}
 	if _, exists := body["response_format"]; exists {
 		b.native = true
-		return nil, errors.New("terminal-tool probe unexpectedly included native response_format")
+		var tools []json.RawMessage
+		_ = json.Unmarshal(body["tools"], &tools)
+		if !b.nativeAllowed || len(tools) != 0 || body["tool_choice"] != nil {
+			return nil, errors.New("probe combined native schema with tools or sent an unexpected schema")
+		}
 	}
 	request.Body = io.NopCloser(bytes.NewReader(data))
 	b.calls++

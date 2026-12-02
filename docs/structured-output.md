@@ -52,7 +52,11 @@ llm:
 
 The structured strategies are:
 
-* `native_json_schema`: send the schema in the provider's native response format.
+* `native_json_schema`: optional lookup rounds run without native response format.
+  A direct JSON result that passes all local checks is returned immediately.
+  Otherwise, close tool exploration and request the final translation with native
+  schema and no callable tools. When lookups are disabled or unsupported, use
+  native schema from the first request.
 * `terminal_tool`: do not send a native response format. Register a synthetic
   `submit_translation` tool whose arguments have the final result's schema.
   Lookup tools may run first, then the model must submit exactly one final result.
@@ -84,6 +88,14 @@ apply. At the lookup budget boundary, only final output is allowed.
 count is accepted; `-1` removes the attempt limit. If enabled, malformed/missing
 output or multiple final submissions receive correction feedback.
 Repair requests cannot perform additional lookups.
+Native-schema finalization is a normal protocol step, not a repair: it can add
+one generation even when `output_repair_attempts: 0`. It retains the original
+source, authorized terminology, and completed tool results; a prose draft is not
+used as a replacement for the source. Invalid finalization output can consume
+the configured repair budget afterward. The same request timeout and per-call
+output-token ceiling apply throughout. Logs distinguish `output_phase`,
+`finalization_attempts`, and `repair_attempts`. Tool intentions in prose/reasoning
+are never executed, and tools returned during schema-only finalization are rejected.
 Both strategies use the same validation. Unknown tools, truncated generation, and
 provider/network failures are not silently retried as schema repairs.
 

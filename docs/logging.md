@@ -21,6 +21,8 @@ For example:
   "error": "provider's actual error message",
   "llm_error_response": "{\"error\":{\"message\":\"Rate limit exceeded\"}}",
   "generation_attempt": 1,
+  "output_phase": "tool_selection",
+  "finalization_attempts": 0,
   "lookup_rounds": 0,
   "tool_calls": 0,
   "repair_attempts": 0

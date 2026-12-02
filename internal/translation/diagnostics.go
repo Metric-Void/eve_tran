@@ -18,6 +18,7 @@ import (
 func (e *Eino) DebugInfo() any {
 	return map[string]any{"driver": e.settings.Driver, "model": e.settings.Model,
 		"output": e.OutputPlan(), "reasoning": e.settings.Reasoning,
+		"native_schema_scope": "final_turn_only", "direct_json_validation": "local",
 		"temperature": e.settings.Temperature, "top_p": e.settings.TopP, "top_k": e.settings.TopK,
 		"max_output_tokens": e.settings.MaxOutputTokens, "max_tool_rounds": e.settings.MaxToolRounds,
 		"max_tool_calls": e.settings.MaxToolCalls, "output_repair_attempts": e.settings.OutputRepairAttempts}

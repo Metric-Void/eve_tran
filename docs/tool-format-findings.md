@@ -50,9 +50,14 @@ This does **not** prove that every provider/model rejects native schema with
 tools, or identify whether the underlying implementation is the provider worker,
 constrained decoder, or router integration.
 
-The current app attaches its native response format to the model used in lookup
-rounds. A robust native-schema design would separate unconstrained tool-selection
-rounds from the schema-constrained final turn, with explicit budgets and tests.
+At investigation time, the app attached its native response format to the model
+used in lookup rounds. The implementation now separates unconstrained
+tool-selection rounds from the schema-constrained final turn, with explicit
+budgets and wire-format tests for OpenAI, OpenRouter, and Anthropic adapters.
+Lookups remain optional: locally valid direct JSON returns without another call.
+Prose/invalid direct output triggers one schema-only finalization without
+consuming a repair attempt. Exhausting lookup budgets also closes exploration
+before native finalization. Tool-less requests use native schema immediately.
 Independent capability flags are insufficient to choose a combined mode safely.
 
 The existing `terminal_tool` strategy avoids that combination by using function
@@ -81,5 +86,17 @@ Do not relax protected-content or nonempty-text validation.
 `TestTerminalToolRouteLiveProbe` is the gated, two-request Go/Eino control.
 See [probe commands](../experiments/retrieval/README.md#tool-calls-versus-native-json-schema-can-incur-charges).
 Raw redacted reports remain in ignored `.cache/`, not in Git.
-No production strategy, model, routing, or deployment configuration was changed
-as part of the direct investigation.
+No model, routing, or deployment configuration was changed. Native-schema
+phase separation is automatic when using that strategy.
+
+## Implementation live check — 2026-12-02
+
+The Go/Eino native two-phase control completed one real `search_terms` lookup
+and one schema-only finalization on the same pinned route. It returned a valid
+English translation containing the synthetic name **Silver Orchard**; wire
+capture confirmed no request combined callable tools with native schema.
+The first check was rejected for two parallel lookups against a one-call test
+budget. After clarifying the synthetic prompt to require exactly one lookup,
+the two-request round trip completed. Its initial exact-name assertion was too
+narrow: the app correctly translated the entire source sentence, not only the
+embedded name. The assertion now allows that surrounding translated prose.

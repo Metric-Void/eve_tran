@@ -78,7 +78,7 @@ func TestValidationFailureLogsModelOutputAndOptInPrompt(t *testing.T) {
 	}
 	for _, want := range []string{`"stage":"validation"`, "structured result is not a JSON object",
 		"Unstructured provider answer", cfg.SystemPrompt, "Private source Raven", `"finish_reason":"stop"`,
-		`"generation_attempt":1`, `"repair_attempts":0`} {
+		`"generation_attempt":2`, `"finalization_attempts":1`, `"output_phase":"native_finalization"`, `"repair_attempts":0`} {
 		if !strings.Contains(logs.String(), want) {
 			t.Errorf("missing validation diagnostic %q: %s", want, logs)
 		}

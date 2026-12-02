@@ -306,7 +306,7 @@ func TestProviderHTTPAdapters(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				if driver == "anthropic" {
 					if r.URL.Path != "/v1/messages" || r.Header.Get("X-Api-Key") != "secret-not-for-logs" ||
-						body["output_config"] == nil {
+						body["output_config"] != nil {
 						t.Errorf("invalid Anthropic request: %s", r.URL.Path)
 					}
 					_ = json.NewEncoder(w).Encode(map[string]any{
@@ -317,7 +317,7 @@ func TestProviderHTTPAdapters(t *testing.T) {
 					return
 				}
 				if r.URL.Path != "/v1/chat/completions" ||
-					r.Header.Get("Authorization") != "Bearer secret-not-for-logs" || body["response_format"] == nil {
+					r.Header.Get("Authorization") != "Bearer secret-not-for-logs" || body["response_format"] != nil {
 					t.Errorf("invalid OpenAI-style request: %s", r.URL.Path)
 				}
 				if driver == "openrouter" {
