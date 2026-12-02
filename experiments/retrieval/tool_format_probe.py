@@ -61,15 +61,16 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", default="../eve-tran-deploy/config.yaml")
+    parser.add_argument("--config", default="config.yaml")
     parser.add_argument("--env-file", default=".env")
-    parser.add_argument("--model", default="deepseek/deepseek-v4.1-flash-1017")
-    parser.add_argument("--provider", default="Sail Research")
+    parser.add_argument("--model", help="Defaults to the configured model")
+    parser.add_argument("--provider", help="Optional explicit route for historical reproduction; default is generic OpenRouter routing")
     parser.add_argument("--output", default=".cache/tool-format-probe.json")
     parser.add_argument("--max-requests", type=int, choices=range(1, 8), default=7)
     args = parser.parse_args()
     cfg_path = pathlib.Path(args.config)
     cfg = yaml.safe_load(cfg_path.read_text())["llm"]
+    args.model = args.model or cfg["model"]
     if cfg.get("driver") != "openrouter":
         raise SystemExit("Probe requires an OpenRouter configuration")
     base = cfg.get("base_url", "https://openrouter.ai/api/v1").rstrip("/")
@@ -87,23 +88,26 @@ def main():
         raise SystemExit("Configured provider credential was not found; no generation attempted")
     opener = urllib.request.build_opener(NoRedirect())
 
-    # Unauthenticated, read-only metadata; resolve the exact route used in logs.
-    metadata_url = base + "/models/" + args.model + "/endpoints"
-    try:
-        with opener.open(metadata_url, timeout=20) as response:
-            metadata = json.load(response)
-    except (urllib.error.URLError, ValueError):
-        raise SystemExit("Could not fetch public model metadata; no generation attempted") from None
-    endpoints = metadata.get("data", {}).get("endpoints", [])
-    eligible = [e for e in endpoints if e.get("status", 0) == 0 and
-                (e.get("provider_name", "").casefold() == args.provider.casefold() or
-                 e.get("tag", "").casefold() == args.provider.casefold())]
-    if not eligible:
-        raise SystemExit("Requested provider is not an active endpoint; no generation attempted")
-    endpoint = eligible[0]
-    route = endpoint.get("tag") or endpoint["provider_name"]
-    print(json.dumps({"model": args.model, "provider": endpoint.get("provider_name"), "route": route,
-                      "supported_parameters": endpoint.get("supported_parameters")}))
+    endpoint = {"routing": "automatic"}
+    routing = {"require_parameters": True}
+    if args.provider:
+        # Explicit opt-in only, to reproduce historical route-specific findings.
+        metadata_url = base + "/models/" + args.model + "/endpoints"
+        try:
+            with opener.open(metadata_url, timeout=20) as response:
+                metadata = json.load(response)
+        except (urllib.error.URLError, ValueError):
+            raise SystemExit("Could not fetch public model metadata; no generation attempted") from None
+        endpoints = metadata.get("data", {}).get("endpoints", [])
+        eligible = [e for e in endpoints if e.get("status", 0) == 0 and
+                    (e.get("provider_name", "").casefold() == args.provider.casefold() or
+                     e.get("tag", "").casefold() == args.provider.casefold())]
+        if not eligible:
+            raise SystemExit("Requested provider is not an active endpoint; no generation attempted")
+        endpoint = eligible[0]
+        route = endpoint.get("tag") or endpoint["provider_name"]
+        routing.update({"only": [route], "allow_fallbacks": False})
+    print(json.dumps({"model": args.model, "endpoint": endpoint}))
 
     def scrub(value):
         if isinstance(value, str):
@@ -187,7 +191,7 @@ def main():
             "model": args.model, "messages": copy.deepcopy(MESSAGES), "tools": [TOOL],
             "tool_choice": {"type": "function", "function": {"name": "search_terms"}} if forced else "auto",
             "max_completion_tokens": 2048, "reasoning": thinking,
-            "provider": {"only": [route], "allow_fallbacks": False, "require_parameters": True},
+            "provider": copy.deepcopy(routing),
         }
         if native:
             payload["response_format"] = {"type": "json_schema", "json_schema": {

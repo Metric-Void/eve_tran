@@ -69,6 +69,7 @@ type LLM struct {
 	Reasoning            Reasoning         `yaml:"reasoning,omitempty"`
 	Headers              map[string]string `yaml:"headers"`
 	ExtraBody            map[string]any    `yaml:"extra_body"`
+	ServerTools          ServerTools       `yaml:"server_tools"`
 }
 
 type Debug struct {
@@ -191,6 +192,7 @@ func Defaults() Config {
 		LLM: LLM{
 			Driver: "openai", AuthMode: "api_key", Timeout: 45 * time.Second,
 			MaxOutputTokens: 4096, MaxToolRounds: 3, MaxToolCalls: 6,
+			ServerTools:    ServerTools{MaxCallsPerTranslation: 2},
 			OutputStrategy: "auto",
 		},
 	}
@@ -345,6 +347,9 @@ func (c Config) Validate() error {
 }
 
 func (c LLM) Validate() error {
+	if err := c.ServerTools.Validate(c.Driver); err != nil {
+		return err
+	}
 	if !utf8.ValidString(c.SystemPrompt) || utf8.RuneCountInString(c.SystemPrompt) > 32000 ||
 		strings.ContainsRune(c.SystemPrompt, 0) || c.Enabled && strings.TrimSpace(c.SystemPrompt) == "" {
 		return errors.New("llm.system_prompt must be valid text of at most 32000 characters and nonempty when enabled")
@@ -411,7 +416,7 @@ func (c LLM) Validate() error {
 	for _, reserved := range []string{
 		"model", "messages", "input", "system", "tools", "tool_choice", "stream",
 		"response_format", "output_config", "max_tokens", "max_completion_tokens",
-		"max_output_tokens", "models", "n",
+		"max_output_tokens", "models", "n", "max_tool_calls", "stop_server_tools_when",
 	} {
 		if _, ok := c.ExtraBody[reserved]; ok {
 			return fmt.Errorf("llm.extra_body cannot override %s", reserved)

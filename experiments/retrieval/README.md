@@ -52,12 +52,13 @@ suite. It must not be mistaken for a real-glossary or inferred-alias result.
 
 ```sh
 uv run experiments/retrieval/tool_format_probe.py \
-  --config ../eve-tran-deploy/config.yaml --env-file .env \
-  --model deepseek/deepseek-v4.1-flash-1017 --provider 'Sail Research'
+  --config config.yaml --env-file .env
 ```
 
 This bypasses Eino and the application and calls the official OpenRouter endpoint
-directly. It resolves/pins the provider route, disables fallback, and compares
+directly. By default it uses the configured model with generic OpenRouter routing,
+not a pinned inference provider. `--provider` is an explicit historical-reproduction
+option, not the default. It compares
 `tool_choice: auto` / a forced function, with/without native JSON schema and
 reasoning. Six first-turn requests and at most one final-turn request; each has
 a 2,048-token ceiling and a 60-second timeout. There are no retries. The final
@@ -71,20 +72,18 @@ tools plus schema. Disabling reasoning did not restore schema-mode tool calls.
 Applying native schema only after the real tool result produced the correct final
 answer. See [compatibility findings](../../docs/tool-format-findings.md).
 
-`TestTerminalToolRouteLiveProbe` checks the existing Go/Eino translator on the
-same route with `terminal_tool`: one synthetic lookup and one final submission,
+`TestTerminalToolRouteLiveProbe` checks the existing Go/Eino translator with
+generic routing and `terminal_tool`: one synthetic lookup and one final submission,
 with a hard limit of two generation HTTP requests. Opt in explicitly:
 
 ```sh
-EVE_TRAN_TOOL_FORMAT_LIVE_CONFIG="$PWD/../eve-tran-deploy/config.yaml" \
+EVE_TRAN_TOOL_FORMAT_LIVE_CONFIG="$PWD/config.yaml" \
 EVE_TRAN_TOOL_FORMAT_ENV_FILE="$PWD/.env" \
-EVE_TRAN_TOOL_FORMAT_MODEL=deepseek/deepseek-v4.1-flash-1017 \
-EVE_TRAN_TOOL_FORMAT_PROVIDER=sail-research/fp4/us \
 EVE_TRAN_TOOL_FORMAT_REPORT="$PWD/.cache/tool-format-sdk.json" \
   go test -count=1 -run '^TestTerminalToolRouteLiveProbe$' -v ./internal/livetest
 ```
 
-The Go control was blocked by an upstream shared-pool 429 (`ttft_deadline_guard`,
+The initial, provider-pinned Go control was blocked by an upstream shared-pool 429 (`ttft_deadline_guard`,
 retry hint 180 seconds). It is recorded as inconclusive, not a passing workaround.
 The report confirms that the SDK request includes both tools and omits
 `response_format`. Normal tests skip this live probe entirely.
@@ -94,3 +93,9 @@ same variables above with `-run '^TestNativeTwoPhaseRouteLiveProbe$'` and a
 distinct report path. Its hard two-request budget permits one synthetic lookup
 without schema, then a schema-only final answer. It rejects any outbound request
 combining native schema with callable tools.
+
+For mixed OpenRouter server tools plus local glossary lookup probes, see
+[server-tool verification](../../docs/server-tools.md#verification), including the
+16-case generic-routing matrix covering all supported engines, domain-filter
+requests, direct answers, mixed tools, native finalization and repairs. All 16
+passed using the configured key/model without HTTP 429.

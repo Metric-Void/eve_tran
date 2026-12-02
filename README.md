@@ -207,3 +207,4 @@ See [image tags and artifact usage](docs/deployment.md#github-actions).
 - [Deployment and live tests](docs/deployment.md)
 - [Architecture](docs/architecture.md)
 - [Structured output](docs/structured-output.md)
+- [Optional OpenRouter server tools](docs/server-tools.md)

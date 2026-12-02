@@ -58,6 +58,22 @@ llm:
   # -1 = unlimited within timeout; 0 disables terminology tool calling.
   max_tool_rounds: 3
   max_tool_calls: 6
+  # OpenRouter-operated tools are opt-in and have a separate translation budget.
+  server_tools:
+    enabled: false
+    max_calls_per_translation: 2
+    tools:
+      - type: openrouter:web_search
+        parameters:
+          engine: exa
+          max_results: 3
+          max_characters: 2000
+          # Omit both lists to allow all domains (subject to workspace policy).
+          # allowed_domains: [eveonline.com, wiki.eveuniversity.org]
+          # excluded_domains: [example.org]
+      # - type: openrouter:datetime
+      #   parameters:
+      #     timezone: UTC
   # Output strategy is automatic: native schema, then final tool, then locally
   # validated JSON for tool-less models. OpenRouter capabilities are discovered.
   # output_strategy: auto

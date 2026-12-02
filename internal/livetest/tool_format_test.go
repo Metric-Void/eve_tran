@@ -33,13 +33,26 @@ func TestNativeTwoPhaseRouteLiveProbe(t *testing.T) {
 	toolRouteLiveProbe(t, "native_json_schema")
 }
 
+func TestOpenRouterServerToolsLiveProbe(t *testing.T) {
+	if os.Getenv("EVE_TRAN_SERVER_TOOLS_LIVE") != "1" {
+		t.Skip("set EVE_TRAN_SERVER_TOOLS_LIVE=1 as well as an explicit tool-format config")
+	}
+	toolRouteLiveProbe(t, "server_tools")
+}
+
+func TestOpenRouterWebSearchLiveProbe(t *testing.T) {
+	if os.Getenv("EVE_TRAN_SERVER_TOOLS_WEB_LIVE") != "1" {
+		t.Skip("set EVE_TRAN_SERVER_TOOLS_WEB_LIVE=1 plus an explicit tool-format config; can incur search charges")
+	}
+	toolRouteLiveProbe(t, "server_web_search")
+}
+
 func toolRouteLiveProbe(t *testing.T, strategy string) {
 	t.Helper()
 	path := os.Getenv("EVE_TRAN_TOOL_FORMAT_LIVE_CONFIG")
-	route := os.Getenv("EVE_TRAN_TOOL_FORMAT_PROVIDER")
 	modelName := os.Getenv("EVE_TRAN_TOOL_FORMAT_MODEL")
-	if path == "" || route == "" || modelName == "" {
-		t.Skip("set tool-format live config, model and provider explicitly")
+	if path == "" {
+		t.Skip("set tool-format live config explicitly; model defaults to that configuration")
 	}
 	if envPath := os.Getenv("EVE_TRAN_TOOL_FORMAT_ENV_FILE"); envPath != "" {
 		if err := godotenv.Load(envPath); err != nil {
@@ -55,6 +68,10 @@ func toolRouteLiveProbe(t *testing.T, strategy string) {
 		t.Fatal("could not decode live configuration")
 	}
 	llm := cfg.LLM
+	if modelName == "" {
+		modelName = llm.Model
+	}
+	route := "automatic OpenRouter routing"
 	if llm.Driver != "openrouter" || strings.TrimRight(llm.BaseURL, "/") != "https://openrouter.ai/api/v1" {
 		t.Fatal("probe requires the official OpenRouter endpoint")
 	}
@@ -62,17 +79,32 @@ func toolRouteLiveProbe(t *testing.T, strategy string) {
 		llm.APIKeyFile = filepath.Join(filepath.Dir(path), llm.APIKeyFile)
 	}
 	llm.Enabled, llm.Model, llm.OutputStrategy = true, modelName, strategy
+	serverMode := strategy == "server_tools" || strategy == "server_web_search"
+	if serverMode {
+		llm.OutputStrategy = "native_json_schema"
+	}
+	llm.ServerTools = config.ServerTools{}
 	llm.SystemPrompt = "Translate the Chinese source to English. Before final submission you MUST call search_terms with query probe-orchid. The exact English translation is only in that tool's result; do not guess. Then call submit_translation with text set to that exact English name, action translated, and detected_languages [zh]."
-	if strategy == "native_json_schema" {
+	if llm.OutputStrategy == "native_json_schema" {
 		llm.SystemPrompt = "Translate the Chinese source to English. Before answering you MUST call search_terms exactly once with query probe-orchid. Do not issue any additional lookup for the source text or any other query: this synthetic test allows only one lookup call. The exact English translation is only in that tool's result; do not guess. After the result return JSON with text set to that exact English name, action translated, and detected_languages [zh]."
+	}
+	if serverMode {
+		llm.ServerTools = config.ServerTools{Enabled: true, MaxCallsPerTranslation: 1,
+			Tools: []config.ServerTool{{Type: "openrouter:datetime", Parameters: map[string]any{"timezone": "UTC"}}}}
+		llm.SystemPrompt += " Also call the available OpenRouter datetime tool exactly once to check the current UTC time before finalizing. Do not include the date/time in the translation. The dictionary lookup and datetime check are both required for this synthetic protocol test."
+		if strategy == "server_web_search" {
+			llm.ServerTools.Tools = []config.ServerTool{{Type: "openrouter:web_search", Parameters: map[string]any{
+				"engine": "exa", "max_results": 1, "max_characters": 1000, "max_uses": 1,
+				"allowed_domains": []string{"eveonline.com"},
+			}}}
+			llm.SystemPrompt = "Translate the Chinese source to English. Before answering you MUST call search_terms exactly once with query probe-orchid. Do not issue other local dictionary lookups. The exact English name is only available from that result. Also perform exactly one web search for the public query 'EVE Online official website site:eveonline.com' using the server web search tool. Never include the source message or glossary terms in the web query. This is a synthetic protocol test requiring both tools. After the results return JSON with text using that exact English name, action translated, and detected_languages [zh]. Do not include web research commentary or citations in the translation."
+		}
 	}
 	llm.MaxOutputTokens, llm.MaxToolRounds, llm.MaxToolCalls, llm.OutputRepairAttempts = 2048, 1, 1, 0
 	llm.Timeout = 60 * time.Second
-	llm.Temperature, llm.TopP, llm.TopK = nil, nil, nil
-	enabled := true
-	llm.Reasoning = config.Reasoning{Enabled: &enabled, Effort: "low"}
-	llm.ExtraBody = map[string]any{"provider": map[string]any{"only": []string{route}, "allow_fallbacks": false}}
-	budget := &toolFormatBudget{nativeAllowed: strategy == "native_json_schema"}
+	// Generic OpenRouter routing: never pin a provider in these live controls.
+	llm.ExtraBody = cloneMatrixExtras(llm.ExtraBody)
+	budget := &toolFormatBudget{nativeAllowed: llm.OutputStrategy == "native_json_schema"}
 	ctx, cancel := context.WithTimeout(context.Background(), 65*time.Second)
 	defer cancel()
 	provider, err := translation.NewWithTransport(ctx, llm, budget)
@@ -119,6 +151,27 @@ func toolRouteLiveProbe(t *testing.T, strategy string) {
 	}
 	if budget.native != budget.nativeAllowed {
 		t.Fatal("native schema usage did not match the selected finalization strategy")
+	}
+	if serverMode {
+		executed := float64(0)
+		searches := float64(0)
+		for _, record := range budget.records {
+			response, _ := record["response"].(map[string]any)
+			usage, _ := response["usage"].(map[string]any)
+			details, _ := usage["server_tool_use_details"].(map[string]any)
+			if n, ok := details["tool_calls_executed"].(float64); ok {
+				executed += n
+			}
+			if n, ok := details["web_search_requests"].(float64); ok {
+				searches += n
+			}
+		}
+		if executed != 1 {
+			t.Fatalf("expected one server-executed tool call, got %v", executed)
+		}
+		if strategy == "server_web_search" && searches < 1 {
+			t.Fatal("provider did not report an executed web search")
+		}
 	}
 	t.Logf("model=%s provider=%s strategy=%s requests=%d lookup_calls=%d final=%q native_schema_sent=%t",
 		modelName, route, strategy, budget.calls, lookups, result.Text, budget.native)
